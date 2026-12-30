@@ -1,5 +1,6 @@
 //! Barra à esquerda com os logs favoritos, aberta com `Ctrl+B`.
 
+mod agrupar;
 mod arrastar;
 mod varios;
 mod virada;
@@ -22,6 +23,7 @@ use rustnotes_core::favoritos::modelo::{DATA, Dia, Formato, Modelo};
 use rustnotes_core::fio;
 use rustnotes_core::preferencias::{Preferencias, Tema};
 
+use self::agrupar::Agrupar;
 use self::arrastar::{Alca, Desenho, Linha, Quem};
 use self::varios::Varios;
 pub(super) use self::virada::Aberta;
@@ -33,15 +35,25 @@ const LARGURA: f32 = 260.0;
 const LARGURA_MINIMA: f32 = 180.0;
 const ALTURA_DA_LINHA: f32 = 26.0;
 const RECUO: f32 = 16.0;
+/// Mais para dentro, o recuo diminui, para sobrar lugar para o nome na barra estreita.
+const NIVEIS_COM_RECUO: usize = 4;
+const RECUO_MENOR: f32 = 6.0;
+/// O + de cada categoria.
+const LARGURA_DO_MAIS: f32 = 26.0;
 /// Os três no alto da barra.
 const BOTAO_DO_TOPO: f32 = 30.0;
 const ALTURA_DA_PREVIA: f32 = 64.0;
 /// Com as duas barras abertas, o texto precisa ficar com pelo menos isto.
 const TEXTO_MINIMO: f32 = 400.0;
-/// Escolha do Claude: categoria e subcategoria.
-const NIVEIS: usize = 2;
+/// Escolha do Claude: folgado, e o último ainda cabe na barra mais estreita. Uma lista com mais
+/// níveis aparece inteira.
+const NIVEIS: usize = 10;
+/// Acima disto, abrir todos pergunta antes.
+const MUITOS_LOGS: usize = 10;
+const ALTURA_DOS_LUGARES: f32 = 400.0;
 const DIAS_NO_MENU: usize = 10;
 const SEM_CATEGORIA: &str = "Sem categoria";
+const NIVEL_PRINCIPAL: &str = "Nível principal";
 
 /// Um favorito com o alvo já pronto, para não refazer a cada quadro.
 struct Item {
@@ -57,6 +69,8 @@ struct SemLog {
 enum Confirmar {
     Favorito(String),
     Categoria(String),
+    /// Abrir os logs de hoje dela, que são muitos.
+    AbrirTodos(String),
 }
 
 /// O nome de uma categoria nova ou de uma que já existe.
@@ -111,6 +125,7 @@ pub(super) struct Painel {
     sem_log: Option<SemLog>,
     confirmar: Option<Confirmar>,
     categoria: Option<NomeDaCategoria>,
+    agrupar: Option<Agrupar>,
     formulario: Option<Formulario>,
     /// Arquivos soltos na barra, à espera do formulário.
     fila: Vec<PathBuf>,
@@ -215,6 +230,8 @@ enum Clique {
     /// Um dia que foi escolhido pela data.
     AbrirOutroDia(PathBuf),
     NovaCategoria(Option<String>),
+    MoverCategoria(String, Option<String>),
+    Agrupar(String),
     Renomear(String),
     Excluir(String),
 }
@@ -245,6 +262,7 @@ impl Painel {
             sem_log: None,
             confirmar: None,
             categoria: None,
+            agrupar: None,
             formulario: None,
             fila: Vec::new(),
             escolhido: Arc::default(),
@@ -322,6 +340,11 @@ impl Painel {
             favorito: f.clone(),
         };
         self.itens = self.lista.favoritos.iter().map(item).collect();
+    }
+
+    #[cfg(test)]
+    pub(super) fn area(&self) -> Rect {
+        self.area
     }
 
     #[cfg(test)]
@@ -634,13 +657,13 @@ impl Painel {
         }
     }
 
-    fn ha_logs_em(&self, categoria: &str) -> bool {
+    fn logs_em(&self, categoria: &str) -> usize {
         let ramo = self.lista.ramo(categoria);
-        let mut categorias = self
+        let categorias = self
             .itens
             .iter()
             .filter_map(|i| i.favorito.categoria.as_ref());
-        categorias.any(|c| ramo.contains(c))
+        categorias.filter(|c| ramo.contains(*c)).count()
     }
 
     /// Alguma coisa aqui dentro está sem o log de hoje? Só vale o que já foi verificado.
@@ -662,15 +685,13 @@ impl Painel {
         let alerta = c.recolhida && self.falta_em(&c.id);
         let direita = alerta.then_some(("⚠", cores.erro));
         let id = Id::unique(("categoria", &c.id));
-        let r = linha(
-            ui,
-            id,
-            nivel,
-            Some((seta, cores.fraca)),
-            &c.nome,
-            true,
-            direita,
-        );
+        let com_mais = !self.so_leitura && nivel + 1 < NIVEIS;
+        let folga = if com_mais { LARGURA_DO_MAIS } else { 0.0 };
+        let seta = Some((seta, cores.fraca));
+        let r = linha_com_cor(ui, id, nivel, seta, &c.nome, cores.fraca, (direita, folga));
+        if com_mais && mais(ui, id, &r, &c.nome) {
+            d.pedido = Some(Clique::NovaCategoria(Some(c.id.clone())));
+        }
         if r.drag_started() {
             d.pegou = Some(Alca::Categoria(c.id.clone()));
         }
@@ -684,7 +705,7 @@ impl Painel {
         }
         r.context_menu(|ui| {
             let ha_logs = Button::new("Abrir todos os de hoje");
-            if ui.add_enabled(self.ha_logs_em(&c.id), ha_logs).clicked() {
+            if ui.add_enabled(self.logs_em(&c.id) > 0, ha_logs).clicked() {
                 d.pedido = Some(Clique::AbrirTodos(c.id.clone()));
             }
             if !self.so_leitura {
@@ -700,6 +721,17 @@ impl Painel {
                 }
                 if ui.button("Renomear…").clicked() {
                     d.pedido = Some(Clique::Renomear(c.id.clone()));
+                }
+                ui.menu_button("Mover para", |ui| {
+                    let lugares = self.lugares_para(&c.id);
+                    if let Some(para) = escolher_lugar(ui, lugares, &c.dentro_de) {
+                        d.pedido = Some(Clique::MoverCategoria(c.id.clone(), para));
+                    }
+                });
+                let ha_irmas = self.lista.dentro_de(c.dentro_de.as_deref()).count() > 1;
+                let agrupar = Button::new("Agrupar com outras…");
+                if ui.add_enabled(ha_irmas, agrupar).clicked() {
+                    d.pedido = Some(Clique::Agrupar(c.id.clone()));
                 }
                 ui.separator();
                 if ui.button("Excluir…").clicked() {
@@ -740,7 +772,7 @@ impl Painel {
         let vermelho = resposta.as_ref().is_none_or(|r| falta(r.situacao));
         let cor = if vermelho { cores.erro } else { cores.texto };
         let id = Id::unique(("favorito", &f.id));
-        let r = linha_com_cor(ui, id, nivel, simbolo, &f.nome, cor, None);
+        let r = linha_com_cor(ui, id, nivel, simbolo, &f.nome, cor, (None, 0.0));
         if r.drag_started() {
             d.pegou = Some(Alca::Favorito(f.id.clone()));
         }
@@ -799,12 +831,8 @@ impl Painel {
                 d.pedido = Some(Clique::Editar(f.id.clone()));
             }
             ui.menu_button("Mover para", |ui| {
-                for (id, nome) in self.lugares() {
-                    let atual = id == f.categoria;
-                    if ui.selectable_label(atual, nome).clicked() {
-                        d.pedido = Some(Clique::Mover(f.id.clone(), id));
-                        ui.close();
-                    }
+                if let Some(para) = escolher_lugar(ui, self.lugares(), &f.categoria) {
+                    d.pedido = Some(Clique::Mover(f.id.clone(), para));
                 }
             });
             if ui.button("Remover…").clicked() {
@@ -831,6 +859,18 @@ impl Painel {
         let mut saida = vec![(None, SEM_CATEGORIA.to_owned())];
         descer(&self.lista, None, "", &mut saida);
         saida
+    }
+
+    /// Aonde uma categoria pode ir com tudo o que há dentro dela.
+    fn lugares_para(&self, id: &str) -> Vec<(Option<String>, String)> {
+        let (ramo, altura) = (self.lista.ramo(id), self.altura_de(id));
+        let mut lugares = self.lugares();
+        lugares[0].1 = NIVEL_PRINCIPAL.into();
+        lugares.retain(|(para, _)| {
+            let cabe = |p: &String| !ramo.contains(p) && self.nivel_de(p) + 1 + altura <= NIVEIS;
+            para.as_ref().is_none_or(cabe)
+        });
+        lugares
     }
 
     /// Diz o que se sabe do log de hoje, e só isso.
@@ -917,7 +957,16 @@ impl Painel {
             }
             Clique::AdicionarVarios(categoria) => self.varios = Some(Varios::novo(categoria)),
             Clique::AbrirOutroDia(caminho) => self.abrir.push(caminho),
+            Clique::AbrirTodos(id) if self.logs_em(&id) > MUITOS_LOGS => {
+                self.confirmar = Some(Confirmar::AbrirTodos(id));
+            }
             Clique::AbrirTodos(id) => self.abrir_a_categoria(&id),
+            Clique::MoverCategoria(id, para) => self.mudar(Mudanca::MoverCategoria {
+                id,
+                para,
+                antes_de: None,
+            }),
+            Clique::Agrupar(id) => self.agrupar = Some(Agrupar::novo(id)),
             Clique::NovaCategoria(dentro_de) => {
                 self.categoria = Some(NomeDaCategoria {
                     id: None,
@@ -942,6 +991,7 @@ impl Painel {
         self.dialogo_sem_log(ctx);
         self.dialogo_de_confirmar(ctx);
         self.dialogo_da_categoria(ctx);
+        self.dialogo_de_agrupar(ctx);
         self.dialogo_do_formulario(ctx);
         self.dialogo_de_varios(ctx);
         self.dialogo_da_categoria_aberta(ctx);
@@ -1018,7 +1068,26 @@ impl Painel {
         };
         let mut cancelar = ctx.input_mut(|e| e.consume_key(Modifiers::NONE, Key::Escape));
         let mut feito = None;
+        let mut abrir = None;
         match c {
+            Confirmar::AbrirTodos(id) => {
+                let Some(categoria) = self.lista.categoria(id) else {
+                    self.confirmar = None;
+                    return;
+                };
+                let n = self.logs_em(id);
+                dialogo(ctx, &format!("Abrir {n} logs?"), |ui| {
+                    ui.strong(&categoria.nome);
+                    ui.label("Cada um abre em uma aba. Muitas abas usam mais memória.");
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        if ui.button(format!("Abrir os {n}")).clicked() {
+                            abrir = Some(id.clone());
+                        }
+                        cancelar |= ui.button("Cancelar").clicked();
+                    });
+                });
+            }
             Confirmar::Favorito(id) => {
                 let Some(i) = self.item(id) else {
                     self.confirmar = None;
@@ -1079,7 +1148,10 @@ impl Painel {
                 });
             }
         }
-        if let Some(m) = feito {
+        if let Some(id) = abrir {
+            self.confirmar = None;
+            self.abrir_a_categoria(&id);
+        } else if let Some(m) = feito {
             self.confirmar = None;
             self.mudar(m);
         } else if cancelar {
@@ -1097,7 +1169,11 @@ impl Painel {
             (None, Some(_)) => "Nova subcategoria",
             (None, None) => "Nova categoria",
         };
+        let fora = c.dentro_de.as_ref().and_then(|f| self.lista.categoria(f));
         dialogo(ctx, titulo, |ui| {
+            if let Some(f) = fora {
+                ui.weak(format!("Dentro de “{}”", f.nome));
+            }
             let campo = ui.add(
                 TextEdit::singleline(&mut c.nome)
                     .hint_text("Nome")
@@ -1115,6 +1191,12 @@ impl Painel {
             });
         });
         if ok && let Some(c) = self.categoria.take() {
+            // A nova precisa aparecer.
+            if let Some(f) = c.dentro_de.as_ref().and_then(|f| self.lista.categoria(f))
+                && f.recolhida
+            {
+                self.mudar(Mudanca::Recolher(f.id.clone(), false));
+            }
             self.mudar(match c.id {
                 Some(id) => Mudanca::Renomear(id, c.nome),
                 None => Mudanca::Criar(Categoria::nova(&c.nome, c.dentro_de)),
@@ -1372,6 +1454,26 @@ impl Formulario {
     }
 }
 
+/// O submenu de "Mover para".
+fn escolher_lugar(
+    ui: &mut Ui,
+    lugares: Vec<(Option<String>, String)>,
+    atual: &Option<String>,
+) -> Option<Option<String>> {
+    let mut escolhido = None;
+    egui::ScrollArea::vertical()
+        .max_height(ALTURA_DOS_LUGARES)
+        .show(ui, |ui| {
+            for (id, nome) in lugares {
+                if ui.selectable_label(id == *atual, nome).clicked() {
+                    escolhido = Some(id);
+                    ui.close();
+                }
+            }
+        });
+    escolhido
+}
+
 fn escolher_categoria(
     ui: &mut Ui,
     categoria: &mut Option<String>,
@@ -1429,7 +1531,39 @@ fn linha(
 ) -> egui::Response {
     let c = tema::cores(ui);
     let cor = if fraco { c.fraca } else { c.texto };
-    linha_com_cor(ui, id, nivel, simbolo, nome, cor, direita)
+    linha_com_cor(ui, id, nivel, simbolo, nome, cor, (direita, 0.0))
+}
+
+/// O + na ponta da linha de uma categoria. Devolve se alguém clicou nele.
+fn mais(ui: &mut Ui, id: Id, linha: &egui::Response, nome: &str) -> bool {
+    let mut onde = linha.rect;
+    onde.set_left(onde.right() - LARGURA_DO_MAIS);
+    // Também fica com o arrasto, que senão levaria a categoria.
+    let r = ui.interact(onde, id.with("mais"), Sense::click_and_drag());
+    let texto = format!("Adicionar subcategoria em {nome}");
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &texto));
+    if ui.is_rect_visible(onde) {
+        let c = tema::cores(ui);
+        let cor = if r.hovered() || r.has_focus() {
+            ui.painter().rect_filled(onde, 4.0, c.sobre);
+            c.ativo
+        } else if linha.contains_pointer() {
+            c.texto
+        } else {
+            c.fraca
+        };
+        let fonte = FontId::proportional(16.0);
+        ui.painter()
+            .text(onde.center(), Align2::CENTER_CENTER, "+", fonte, cor);
+    }
+    let clicou = r.clicked();
+    r.on_hover_text(texto);
+    clicou
+}
+
+fn recuo(nivel: usize) -> f32 {
+    let inteiros = nivel.min(NIVEIS_COM_RECUO);
+    inteiros as f32 * RECUO + (nivel - inteiros) as f32 * RECUO_MENOR
 }
 
 fn linha_com_cor(
@@ -1439,7 +1573,8 @@ fn linha_com_cor(
     simbolo: Sinal<'_>,
     nome: &str,
     cor: Color32,
-    direita: Sinal<'_>,
+    // O sinal da ponta e quanto deixar livre depois dele.
+    (direita, folga): (Sinal<'_>, f32),
 ) -> egui::Response {
     let c = tema::cores(ui);
     let (_, onde) = ui.allocate_space(vec2(ui.available_width(), ALTURA_DA_LINHA));
@@ -1453,7 +1588,7 @@ fn linha_com_cor(
         pintor.rect_filled(onde, 4.0, c.sobre);
     }
     let fonte = FontId::proportional(14.0);
-    let esquerda = onde.left() + 4.0 + nivel as f32 * RECUO;
+    let esquerda = onde.left() + 4.0 + recuo(nivel);
     if let Some((s, cor)) = simbolo {
         let meio = egui::pos2(esquerda + 8.0, onde.center().y);
         let tamanho = if matches!(s, "▸" | "▾" | "●") {
@@ -1469,7 +1604,7 @@ fn linha_com_cor(
             cor,
         );
     }
-    let mut limite = onde.right() - 6.0;
+    let mut limite = onde.right() - folga.max(6.0);
     if let Some((s, cor)) = direita {
         let lugar = egui::pos2(limite, onde.center().y);
         let r = pintor.text(lugar, Align2::RIGHT_CENTER, s, fonte.clone(), cor);
@@ -1482,6 +1617,7 @@ fn linha_com_cor(
     job.wrap.break_anywhere = true;
     let texto = pintor.layout_job(job);
     let y = onde.center().y - texto.size().y / 2.0;
+    let cortado = texto.elided;
     pintor.galley(egui::pos2(inicio, y), texto, cor);
-    r
+    if cortado { r.on_hover_text(nome) } else { r }
 }

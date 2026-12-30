@@ -95,6 +95,12 @@ pub enum Mudanca {
     Editar(Favorito),
     Remover(String),
     Criar(Categoria),
+    /// As que já existem, na ordem da barra, passam para dentro da nova, que fica no lugar da
+    /// primeira.
+    Agrupar {
+        nova: Categoria,
+        quais: Vec<String>,
+    },
     Renomear(String, String),
     Recolher(String, bool),
     /// Com `tudo`, o que está dentro sai junto; sem, sobe um nível.
@@ -199,6 +205,20 @@ impl Lista {
             Mudanca::Criar(mut c) => {
                 c.dentro_de.take_if(|f| self.categoria(f).is_none());
                 self.categorias.push(c);
+            }
+            Mudanca::Agrupar { mut nova, quais } => {
+                nova.dentro_de.take_if(|f| self.categoria(f).is_none());
+                let fora = nova.dentro_de.as_ref();
+                let vao: HashSet<_> = quais
+                    .into_iter()
+                    .filter(|q| fora.is_none_or(|f| !self.ramo(q).contains(f)))
+                    .collect();
+                if let Some(i) = self.categorias.iter().position(|c| vao.contains(&c.id)) {
+                    for c in self.categorias.iter_mut().filter(|c| vao.contains(&c.id)) {
+                        c.dentro_de = Some(nova.id.clone());
+                    }
+                    self.categorias.insert(i, nova);
+                }
             }
             Mudanca::Renomear(id, nome) => {
                 if let Some(c) = self.categorias.iter_mut().find(|c| c.id == id) {
@@ -371,6 +391,28 @@ pub(super) mod testes {
         assert!(l.aplicar(&mover("b", Some("c"))));
         assert_eq!(em(&l, Some("b")), ["f2", "f3"]);
         assert_eq!(l.ramo("c").len(), 2);
+    }
+
+    #[test]
+    fn agrupar_cria_uma_e_poe_as_outras_dentro() {
+        let agrupar = |dentro_de: Option<&str>, quais: &[&str]| Mudanca::Agrupar {
+            nova: categoria("n", dentro_de),
+            quais: quais.iter().map(|q| (*q).into()).collect(),
+        };
+        let mut l = exemplo();
+        assert!(l.aplicar(&agrupar(None, &["c", "a", "sumiu"])));
+        let ordem: Vec<_> = l.dentro_de(Some("n")).map(|c| &*c.id).collect();
+        assert_eq!(ordem, ["a", "c"], "a ordem da barra");
+        assert_eq!(l.ramo("n").len(), 4);
+        assert_eq!(em(&l, Some("b")), ["f2", "f3"]);
+        // Outra janela já excluiu todas: não sobra uma vazia.
+        let antes = exemplo();
+        let mut l = antes.clone();
+        assert!(!l.aplicar(&agrupar(None, &["sumiu"])));
+        assert_eq!(l, antes);
+        // A nova não fica dentro de uma das que ela junta.
+        assert!(!l.aplicar(&agrupar(Some("b"), &["a"])));
+        assert_eq!(l, antes);
     }
 
     #[test]

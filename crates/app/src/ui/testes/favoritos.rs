@@ -114,7 +114,8 @@ impl Cena {
             .textos
             .iter()
             .filter(|t| (t.1.center().y - y).abs() < 6.0 && t.1.right() < 300.0 && t.0 != nome);
-        mesmos.map(|t| &*t.0).collect()
+        // O + de cada categoria não é um sinal.
+        mesmos.map(|t| &*t.0).filter(|t| *t != "+").collect()
     }
 
     fn passar_o_mouse(&mut self, nome: &str) {
@@ -324,10 +325,6 @@ fn categorias_e_subcategorias() {
         c.r.tecla(Key::Enter, Modifiers::NONE);
         c.r.ate_mostrar(nome);
     }
-    // Só dois níveis.
-    c.menu("Sul");
-    assert!(c.r.contem("Renomear…") && !c.r.contem("Nova subcategoria…"));
-    c.r.tecla(Key::Escape, Modifiers::NONE);
     c.menu("Loja 01");
     c.r.clicar("Mover para");
     c.r.clicar("Produção › Sul");
@@ -580,7 +577,7 @@ fn arrastar_favoritos() {
 }
 
 #[test]
-fn arrastar_categorias_respeita_os_dois_niveis() {
+fn arrastar_categorias_leva_o_que_esta_dentro() {
     let mut c = arvore(&[(P, Ok(&[]))]);
     c.arrastar("Outra", "Produção", Parte::Cima);
     assert_eq!(c.ordem()[..2], ["Outra", "Produção"]);
@@ -591,12 +588,13 @@ fn arrastar_categorias_respeita_os_dois_niveis() {
     assert_eq!(c.fora_de("Outra"), None);
     c.arrastar("Sul", "Outra", Parte::Meio);
     assert_eq!(c.fora_de("Sul").as_deref(), Some("Outra"));
-    // Uma que tem subcategorias não cabe dentro de outra, nem dentro dela mesma.
+    // Nenhuma cabe dentro dela mesma.
     let antes = c.r.janela.painel.lista_atual().clone();
     c.arrastar("Outra", "Sul", Parte::Meio);
     assert_eq!(*c.r.janela.painel.lista_atual(), antes);
+    // Uma que tem subcategorias entra em outra.
     c.arrastar("Outra", "Produção", Parte::Meio);
-    assert_eq!(c.fora_de("Outra"), None);
+    assert_eq!(c.fora_de("Outra").as_deref(), Some("Produção"));
     assert_eq!(
         c.fora_de("Sul").as_deref(),
         Some("Outra"),
@@ -881,4 +879,225 @@ fn o_menu_diz_qual_arquivo_vai_abrir() {
     c.r.tecla(Key::Escape, Modifiers::NONE);
     c.menu("fixo");
     assert!(c.r.contem("Abrir") && !c.r.contem("Abrir log de hoje"));
+}
+
+/// `Produção` › `Sul` › `Grupo` › `Loja` › `Caixa`, com um favorito no fundo.
+fn fundo() -> Cena {
+    Cena::nova(
+        &[
+            categoria("Produção", None),
+            categoria("Sul", Some("Produção")),
+            categoria("Grupo", Some("Sul")),
+            categoria("Loja", Some("Grupo")),
+            categoria("Caixa", Some("Loja")),
+            categoria("Outra", None),
+            Mudanca::Incluir(vec![favorito("Loja 01", Some("Caixa"), P, MODELO)]),
+        ],
+        &[(P, Ok(&[HOJE]))],
+    )
+}
+
+/// A 0.1.0 só criava dois níveis, mas alguém pode usar as duas versões com a mesma lista.
+#[test]
+fn uma_lista_com_mais_niveis_aparece_inteira_e_nao_perde_nada() {
+    let mut c = fundo();
+    c.r.ate_mostrar("Loja 01");
+    let antes = c.guardada();
+    for nome in ["Produção", "Sul", "Grupo", "Loja", "Caixa"] {
+        assert!(c.r.onde(nome).is_some(), "{nome}");
+    }
+    let x = |c: &Cena, n: &str| c.r.onde(n).unwrap().left();
+    assert!(x(&c, "Caixa") > x(&c, "Loja") && x(&c, "Loja") > x(&c, "Grupo"));
+    c.menu("Loja 01");
+    c.r.clicar("Mover para");
+    // A primeira é a da barra.
+    c.r.clicar_no("Outra", 1);
+    c.ate_guardar("mover", |l| {
+        l.favoritos[0].categoria.as_deref() == Some("Outra")
+    });
+    assert_eq!(c.guardada().categorias, antes.categorias);
+}
+
+impl Cena {
+    /// Onde está o + de uma categoria.
+    fn mais_de(&self, nome: &str) -> Rect {
+        let y = self.r.onde(nome).unwrap().center().y;
+        let na_linha = |t: &&(String, Rect, Rect)| t.0 == "+" && (t.1.center().y - y).abs() < 6.0;
+        self.r.textos.iter().find(na_linha).unwrap().1
+    }
+
+    fn clicar_no_mais(&mut self, nome: &str) {
+        let pos = self.mais_de(nome).center();
+        self.r.quadro(vec![Event::PointerMoved(pos)]);
+        self.r.clicar_em(pos);
+        self.r.quadro(vec![]);
+    }
+
+    fn categoria_chamada(&self, nome: &str) -> Option<Categoria> {
+        let l = self.r.janela.painel.lista_atual();
+        l.categorias.iter().find(|c| c.nome == nome).cloned()
+    }
+}
+
+#[test]
+fn o_mais_de_cada_categoria_cria_ali_dentro() {
+    let mut c = fundo();
+    // Em qualquer nível, na mesma coluna.
+    let coluna = c.mais_de("Produção").center().x;
+    for nome in ["Sul", "Grupo", "Loja", "Caixa", "Outra"] {
+        assert!((c.mais_de(nome).center().x - coluna).abs() < 1.0, "{nome}");
+    }
+    let antes = c.r.janela.painel.lista_atual().clone();
+    // Esc não deixa uma vazia, e o clique não recolheu nada.
+    c.clicar_no_mais("Caixa");
+    c.r.ate_mostrar("Dentro de “Caixa”");
+    c.r.digitar("Fundo");
+    c.r.tecla(Key::Escape, Modifiers::NONE);
+    c.r.quadro(vec![]);
+    assert!(!c.r.contem("Nova subcategoria"));
+    assert_eq!(*c.r.janela.painel.lista_atual(), antes);
+    c.clicar_no_mais("Caixa");
+    c.r.digitar("Fundo");
+    c.r.tecla(Key::Enter, Modifiers::NONE);
+    c.r.ate_mostrar("Fundo");
+    let nova = c.categoria_chamada("Fundo").unwrap();
+    assert_eq!(nova.dentro_de.as_deref(), Some("Caixa"));
+    // Uma recolhida abre, para a nova aparecer.
+    c.pausa();
+    c.r.clicar("Sul");
+    c.r.ate("recolher", |r| r.onde("Grupo").is_none());
+    c.clicar_no_mais("Sul");
+    c.r.digitar("Irmã");
+    c.r.tecla(Key::Enter, Modifiers::NONE);
+    c.r.ate_mostrar("Irmã");
+    c.ate_guardar("a nova", |l| {
+        let dela = |c: &Categoria| c.nome == "Irmã" && c.dentro_de.as_deref() == Some("Sul");
+        l.categorias.iter().any(dela) && !l.categoria("Sul").unwrap().recolhida
+    });
+}
+
+#[test]
+fn o_mais_nao_arrasta_e_o_nome_longo_nao_passa_por_baixo() {
+    let longo = "Uma categoria com um nome bem comprido, que não cabe na barra";
+    let mut c = Cena::nova(
+        &[categoria(longo, None), categoria("Outra", None)],
+        &[(P, Ok(&[]))],
+    );
+    let inicio = longo.chars().take(12).collect::<String>();
+    let nome =
+        c.r.textos
+            .iter()
+            .find(|t| t.0.starts_with(&inicio))
+            .unwrap();
+    let mais =
+        c.r.textos
+            .iter()
+            .find(|t| t.0 == "+" && (t.1.center().y - nome.1.center().y).abs() < 6.0);
+    let mais = mais.unwrap().1;
+    assert!(nome.1.right() <= mais.left(), "{nome:?} {mais:?}");
+    let antes = c.r.janela.painel.lista_atual().clone();
+    let outra = c.r.onde("Outra").unwrap().center();
+    c.r.arrastar(mais.center(), outra);
+    assert_eq!(*c.r.janela.painel.lista_atual(), antes);
+    // A dica separa este + do de cima.
+    c.r.quadro(vec![Event::PointerMoved(mais.center())]);
+    for _ in 0..90 {
+        c.r.quadro(vec![]);
+    }
+    assert!(c.r.contem("Adicionar subcategoria"));
+}
+
+#[test]
+fn mover_uma_categoria_pelo_menu_leva_o_ramo_e_nao_oferece_ela_mesma() {
+    let mut c = fundo();
+    c.menu("Grupo");
+    c.r.clicar("Mover para");
+    c.r.ate_mostrar("Nível principal");
+    assert!(c.r.contem("Produção › Sul"));
+    assert!(!c.r.contem("Sul › Grupo"), "nem ela nem as de dentro");
+    c.r.clicar_no("Outra", 1);
+    c.ate_guardar("mover", |l| {
+        let fora = |id: &str| l.categoria(id).unwrap().dentro_de.clone();
+        fora("Grupo").as_deref() == Some("Outra") && fora("Caixa").as_deref() == Some("Loja")
+    });
+    c.menu("Grupo");
+    c.r.clicar("Mover para");
+    c.r.clicar("Nível principal");
+    c.ate_guardar("voltar", |l| {
+        l.categoria("Grupo").unwrap().dentro_de.is_none()
+    });
+}
+
+#[test]
+fn agrupar_junta_as_irmas_escolhidas_em_uma_nova() {
+    let mut mudancas = vec![categoria("Produção", None)];
+    for n in ["Sul", "Norte", "Leste", "Oeste"] {
+        mudancas.push(categoria(n, Some("Produção")));
+        let f = favorito(&format!("Log {n}"), Some(n), P, MODELO);
+        mudancas.push(Mudanca::Incluir(vec![f]));
+    }
+    let mut c = Cena::nova(&mudancas, &[(P, Ok(&[HOJE]))]);
+    c.menu("Norte");
+    c.r.clicar("Agrupar com outras…");
+    c.r.ate_mostrar("Agrupar em uma nova subcategoria");
+    c.r.digitar("Lojas");
+    // Já vem com a que foi clicada. A primeira ocorrência é a da barra.
+    c.r.clicar_no("Oeste", 1);
+    c.r.tecla(Key::Escape, Modifiers::NONE);
+    c.r.quadro(vec![]);
+    assert!(c.categoria_chamada("Lojas").is_none());
+    c.menu("Norte");
+    c.r.clicar("Agrupar com outras…");
+    c.r.digitar("Lojas");
+    c.r.clicar_no("Oeste", 1);
+    c.r.clicar("Agrupar");
+    c.ate_guardar("agrupar", |l| l.categorias.len() == 6);
+    let l = c.guardada();
+    let lojas = c.categoria_chamada("Lojas").unwrap();
+    assert_eq!(lojas.dentro_de.as_deref(), Some("Produção"));
+    let nomes =
+        |de: &str| -> Vec<String> { l.dentro_de(Some(de)).map(|c| c.nome.clone()).collect() };
+    assert_eq!(nomes(&lojas.id), ["Norte", "Oeste"]);
+    // A nova fica no lugar da primeira.
+    assert_eq!(nomes("Produção"), ["Sul", "Lojas", "Leste"]);
+    assert_eq!(l.favoritos.len(), 4);
+    assert_eq!(l.favoritos_em(Some("Oeste")).count(), 1);
+    // Marcar todas serve para muitas de uma vez.
+    c.menu("Sul");
+    c.r.clicar("Agrupar com outras…");
+    c.r.digitar("Tudo");
+    c.r.clicar("Marcar todas");
+    c.r.tecla(Key::Enter, Modifiers::NONE);
+    c.ate_guardar("todas", |l| l.dentro_de(Some("Produção")).count() == 1);
+}
+
+#[test]
+fn abrir_muitos_logs_pergunta_antes() {
+    let pasta = tempfile::tempdir().unwrap();
+    let nomes: Vec<String> = (0..12).map(|i| format!("log{i}.out")).collect();
+    for n in &nomes {
+        std::fs::write(pasta.path().join(n), "x\n").unwrap();
+    }
+    let p = pasta.path().to_str().unwrap();
+    let f = |n: &String| favorito(n, Some("Sul"), p, n);
+    let nomes: Vec<&str> = nomes.iter().map(|n| &**n).collect();
+    let favoritos = nomes.iter().map(|n| f(&(*n).to_owned())).collect();
+    let mut c = Cena::nova(
+        &[
+            categoria("Produção", None),
+            categoria("Sul", Some("Produção")),
+            Mudanca::Incluir(favoritos),
+        ],
+        &[(p, Ok(&nomes))],
+    );
+    c.menu("Produção");
+    c.r.clicar("Abrir todos os de hoje");
+    c.r.ate_mostrar("Abrir 12 logs?");
+    c.r.clicar("Cancelar");
+    c.pausa();
+    assert!(c.r.janela.abas[0].livre());
+    c.menu("Produção");
+    c.r.clicar("Abrir todos os de hoje");
+    c.r.clicar("Abrir os 12");
+    c.r.ate("abrir", |r| r.janela.abas.len() == 12);
 }

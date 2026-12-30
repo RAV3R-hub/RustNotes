@@ -169,9 +169,7 @@ impl Painel {
         let Quem::Categoria(alvo) = &l.quem else {
             return None;
         };
-        let meus = self.lista.ramo(id);
-        let fundo = meus.iter().map(|c| self.nivel_de(c)).max()?;
-        let altura = fundo - self.nivel_de(id) + 1;
+        let altura = self.altura_de(id);
         let nivel = self.nivel_de(alvo);
         let ao_lado = nivel + altura <= NIVEIS;
         let dentro = nivel + 1 + altura <= NIVEIS;
@@ -204,8 +202,15 @@ impl Painel {
         Some((mover(fora, seguinte), marca))
     }
 
+    /// Quantos níveis ela ocupa, contando o dela.
+    pub(super) fn altura_de(&self, id: &str) -> usize {
+        let ramo = self.lista.ramo(id);
+        let fundo = ramo.iter().map(|c| self.nivel_de(c)).max();
+        fundo.unwrap_or(0) + 1 - self.nivel_de(id)
+    }
+
     /// A de fora é 0.
-    fn nivel_de(&self, id: &str) -> usize {
+    pub(super) fn nivel_de(&self, id: &str) -> usize {
         let fora = self.lista.categoria(id).and_then(|c| c.dentro_de.as_ref());
         fora.map_or(0, |f| self.nivel_de(f) + 1)
     }

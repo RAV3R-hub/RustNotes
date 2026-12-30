@@ -221,3 +221,81 @@ fn fotografar() {
         r.fotografar(&format!("salvar-{nome}"));
     }
 }
+
+#[test]
+#[ignore = "só gera imagens"]
+fn fotografar_os_niveis() {
+    let niveis = [
+        "Produção",
+        "Região Sul",
+        "Lojas de rua",
+        "Loja 01",
+        "Caixas",
+        "Caixa rápido",
+        "Turno da noite",
+        "Impressoras",
+        "Etiquetas",
+        "O décimo nível",
+    ];
+    let mut mudancas = Vec::new();
+    for (i, n) in niveis.iter().enumerate() {
+        mudancas.push(categoria(n, i.checked_sub(1).map(|a| niveis[a])));
+    }
+    for i in 2..9 {
+        mudancas.push(categoria(&format!("Loja 0{i}"), Some("Região Sul")));
+    }
+    let f = |n: &str, c: &str| favorito(n, Some(c), LOJA, "pedidos.{data}.log");
+    mudancas.push(Mudanca::Incluir(vec![
+        f("Pedidos da loja", "Loja 01"),
+        f("No fundo", "O décimo nível"),
+        f("Boletos", "Loja 02"),
+    ]));
+    mudancas.push(Mudanca::Recolher("Loja 02".into(), true));
+    for (tema, nome) in [("Claro", "claro"), ("Escuro", "escuro")] {
+        let mut r = Cena::nova(&mudancas, &[(LOJA, Ok(&[]))]).r;
+        r.tamanho = vec2(1000.0, 620.0);
+        r.ligar_camera();
+        r.clicar("Exibir");
+        r.quadro(vec![]);
+        r.no_menu("Tema", tema);
+        let sobre = r.onde("Loja 01").unwrap().center();
+        r.quadro(vec![Event::PointerMoved(sobre)]);
+        r.fotografar(&format!("niveis-{nome}"));
+        let borda = r.janela.painel.area().right();
+        r.arrastar(pos2(borda, 500.0), pos2(60.0, 500.0));
+        r.fotografar(&format!("niveis-estreita-{nome}"));
+        let em = r.onde("Loja 04").unwrap().center();
+        for pressed in [true, false] {
+            r.quadro(vec![
+                Event::PointerMoved(em),
+                Event::PointerButton {
+                    pos: em,
+                    button: PointerButton::Secondary,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                },
+            ]);
+        }
+        r.quadro(vec![]);
+        r.clicar("Mover para");
+        r.fotografar(&format!("niveis-mover-{nome}"));
+        r.tecla(Key::Escape, Modifiers::NONE);
+        r.tecla(Key::Escape, Modifiers::NONE);
+        for pressed in [true, false] {
+            r.quadro(vec![
+                Event::PointerMoved(em),
+                Event::PointerButton {
+                    pos: em,
+                    button: PointerButton::Secondary,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                },
+            ]);
+        }
+        r.quadro(vec![]);
+        r.clicar("Agrupar com outras…");
+        r.digitar("Lojas de bairro");
+        r.clicar("Marcar todas");
+        r.fotografar(&format!("niveis-agrupar-{nome}"));
+    }
+}
