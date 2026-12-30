@@ -22,10 +22,10 @@ O resultado fica em `target\publicar`: o instalador, o portátil, a licença do 
 
 ## Publicar uma versão
 
-O fluxo `publicar.yml` roda os testes, cria os arquivos e testa a instalação e a remoção em uma máquina descartável do GitHub.
+O fluxo `publicar.yml` roda os testes, cria os arquivos e testa a instalação, a atualização a partir da última versão publicada e a remoção em uma máquina descartável do GitHub.
 
 1. Usar **Actions → Publicar → Run workflow** para ver se tudo passa, sem publicar.
-2. Mudar a versão em `crates/app/Cargo.toml` e enviar uma tag igual, como `v0.1.0`.
+2. Mudar a versão em `crates/app/Cargo.toml` e enviar uma tag igual, como `v0.2.0`.
 3. Revisar o rascunho que aparece em **Releases** e publicar.
 
 Publique só os arquivos criados pelo GitHub.

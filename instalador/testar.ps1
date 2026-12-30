@@ -1,5 +1,6 @@
 # Instala e desinstala de verdade. So roda nas maquinas descartaveis do GitHub.
-param([Parameter(Mandatory)][string]$Instalador)
+# Com -Anterior, tambem atualiza a partir da versao ja publicada.
+param([Parameter(Mandatory)][string]$Instalador, [string]$Anterior)
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Este teste altera o Windows: use so no GitHub Actions.' }
 
@@ -56,3 +57,25 @@ Conferir (-not (Test-Path $remover)) 'sai de Aplicativos instalados'
 Conferir (Test-Path "$dados\favoritos.json") 'mantem os favoritos'
 Conferir (Test-Path "$pasta\meu.txt") 'mantem arquivos de outra origem'
 Conferir (Test-Path $abrirCom) 'mantem o Abrir com que nao e do instalador'
+
+if ($Anterior) {
+  function Versao { (Get-ItemProperty $remover).DisplayVersion }
+  $nova = [regex]::Match($Instalador, 'RustNotes-(\d+\.\d+\.\d+)-').Groups[1].Value
+  $velha = [regex]::Match($Anterior, 'RustNotes-(\d+\.\d+\.\d+)-').Groups[1].Value
+  $lista = '{"versao":1,"categorias":[{"id":"a","nome":"Lojas","recolhida":false},{"id":"b","nome":"Sul","dentro_de":"a","recolhida":false},{"id":"c","nome":"Caixas","dentro_de":"b","recolhida":false}],"favoritos":[{"id":"f","categoria":"c","nome":"Pedidos","pasta":"C:\\inventada","modelo":"pedidos.log"}]}'
+  [IO.File]::WriteAllText("$dados\favoritos.json", $lista)
+  [IO.File]::WriteAllText("$dados\janela.json", '{"tema":"escuro","favoritos_abertos":true}')
+  Conferir ((Executar $Anterior) -eq 0) "instala a $velha"
+  Conferir ((Versao) -eq $velha) "a $velha aparece em Aplicativos instalados"
+  Conferir ((Executar $Instalador) -eq 0) "atualiza da $velha para a $nova"
+  Conferir ((Versao) -eq $nova) "a $nova aparece em Aplicativos instalados"
+  $p = Start-Process $programa '--grafico=cpu' -PassThru
+  Start-Sleep 5
+  Conferir (-not $p.HasExited) 'o programa atualizado abre'
+  $null = $p.CloseMainWindow()
+  if (-not $p.WaitForExit(10000)) { $p.Kill(); throw 'FALHOU: o programa atualizado nao fechou' }
+  Conferir ([IO.File]::ReadAllText("$dados\favoritos.json") -eq $lista) 'os favoritos nao mudaram'
+  Conferir (-not (Get-ChildItem "$dados\favoritos-danificado-*")) 'a lista foi aceita'
+  Desinstalar
+  Conferir (-not (Test-Path $programa)) 'remove a versao atualizada'
+}

@@ -28,7 +28,7 @@ O RustNotes não carrega o arquivo inteiro na memória: lê do disco só o que p
 **Organizar**
 
 - Abre vários arquivos em abas
-- Guarda logs favoritos em categorias e acha o de hoje pela data no nome
+- Guarda logs favoritos em categorias e subcategorias, em vários níveis, e acha o de hoje pela data no nome
 - Tem tema claro e escuro
 
 **Abrir e editar**

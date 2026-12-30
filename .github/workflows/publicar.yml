@@ -31,7 +31,12 @@ jobs:
       - name: Criar os arquivos
         run: ./instalador/criar.ps1 -Destino publicar
       - name: Instalar e desinstalar
-        run: ./instalador/testar.ps1 (Get-Item publicar/*-instalador.exe).FullName
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download --repo $env:GITHUB_REPOSITORY --dir anterior --pattern '*-instalador.exe'
+          if ($LASTEXITCODE) { throw 'a versao anterior nao foi baixada' }
+          ./instalador/testar.ps1 (Get-Item publicar/*-instalador.exe).FullName -Anterior (Get-Item anterior/*-instalador.exe).FullName
       - uses: actions/upload-artifact@v7
         with:
           name: publicar
