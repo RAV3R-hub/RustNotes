@@ -1226,7 +1226,7 @@ dependencies = [
 
 [[package]]
 name = "genlog"
-version = "0.2.0"
+version = "0.2.1"
 
 [[package]]
 name = "gethostname"
@@ -2549,7 +2549,7 @@ dependencies = [
 
 [[package]]
 name = "rustnotes"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "eframe",
  "egui-winit",
@@ -2569,7 +2569,7 @@ dependencies = [
 
 [[package]]
 name = "rustnotes-core"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "crc32fast",
  "deflate64",
