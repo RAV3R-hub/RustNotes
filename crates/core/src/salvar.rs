@@ -33,6 +33,7 @@ use crate::encoding::{TextEncoding, newline_ends};
 use crate::fio::{self, Fio};
 use crate::gravacao::{Destino, EspacoLivre, FOLGA_NO_DISCO, Gravacao, para_o_windows, renomear};
 use crate::pacote::temporario::nome_sorteado;
+use crate::solto::Soltavel;
 use crate::source::{ByteSource, FileSource, Identidade};
 
 /// Quanto do começo e do fim do original é comparado para saber se ele ainda é o mesmo.
@@ -86,6 +87,8 @@ pub(crate) struct Pedido {
     pub texto: Editado,
     pub enc: TextEncoding,
     pub original: Arc<Original>,
+    /// Só na rede, onde o Windows pode informar um tamanho antigo.
+    pub solto: Option<Arc<Soltavel>>,
     pub livre: EspacoLivre,
     pub em: Pontos,
 }
@@ -139,6 +142,7 @@ pub enum Salvamento {
 struct Comum {
     parar: AtomicBool,
     trocando: AtomicBool,
+    conferindo: AtomicBool,
     /// Em milésimos.
     feito: AtomicU64,
     resultado: Mutex<Option<Salvamento>>,
@@ -175,6 +179,11 @@ impl Salvando {
     /// O texto já foi gravado, e cancelar não vale mais.
     pub fn terminando(&self) -> bool {
         self.comum.trocando.load(Ordering::Relaxed)
+    }
+
+    /// Na rede: o texto já foi gravado ao lado, e falta saber se o original parou de crescer.
+    pub fn conferindo(&self) -> bool {
+        self.comum.conferindo.load(Ordering::Relaxed)
     }
 
     /// Não espera. O resultado passa a ser `Cancelado`, se ainda der tempo.
@@ -373,6 +382,26 @@ fn em_outro(p: &Pedido, destino: Destino, comum: &Comum) -> Result<Salvo, Parada
     })
 }
 
+/// Na rede, um servidor pode não avisar do que ele mesmo grava, nem respeitar as nossas travas. Só
+/// com o arquivo fechado por um tempo dá para saber o tamanho dele. `true` se foi preciso esperar.
+fn esperar_o_servidor(p: &Pedido, comum: &Comum) -> Result<bool, Parada> {
+    let Some(solto) = p.solto.as_deref().filter(|s| !s.confiavel()) else {
+        return Ok(false);
+    };
+    comum.conferindo.store(true, Ordering::Relaxed);
+    let esfriou = solto.esfriar(|| !comum.parar.load(Ordering::Relaxed));
+    comum.conferindo.store(false, Ordering::Relaxed);
+    continuar(comum)?;
+    if !esfriou {
+        return Err(parar(
+            "Não deu para confirmar o tamanho deste arquivo na rede, e linhas novas poderiam se \
+             perder.",
+            true,
+        ));
+    }
+    Ok(true)
+}
+
 fn no_original(p: &Pedido, aceito: Aceito, comum: &Comum) -> Result<Salvo, Parada> {
     let o = &*p.original;
     // Salvar no lugar de um atalho do sistema de arquivos trocaria o atalho, e não o arquivo.
@@ -414,6 +443,7 @@ fn no_original(p: &Pedido, aceito: Aceito, comum: &Comum) -> Result<Salvo, Parad
     g.sincronizar()?;
     (p.em)(Passo::Copiado)?;
     continuar(comum)?;
+    let esperou = esperar_o_servidor(p, comum)?;
 
     // Daqui até a troca, ninguém mais grava no original.
     comum.trocando.store(true, Ordering::Relaxed);
@@ -425,6 +455,17 @@ fn no_original(p: &Pedido, aceito: Aceito, comum: &Comum) -> Result<Salvo, Parad
             "Outro programa alterou o arquivo durante o salvamento. Nada foi salvo.",
             true,
         ));
+    }
+    if esperou && agora.len > visto.len {
+        return Err(parar(
+            "Este arquivo da rede ainda está recebendo linhas, e as que chegassem durante a troca \
+             poderiam se perder.",
+            true,
+        ));
+    }
+    if esperou && let Some(s) = &p.solto {
+        // Quem ainda lê o original precisa dele aberto antes de o nome levar ao novo.
+        s.reabrir()?;
     }
     let acrescentados = agora.len - o.len;
     if acrescentados > 0 {

@@ -42,6 +42,9 @@ impl Default for Tempos {
 /// Quantas vezes o crescimento pode só aparecer depois de fechar até deixar de confiar. Uma pode
 /// ser coincidência: a linha chegou enquanto o arquivo estava fechado.
 const COINCIDENCIAS: u32 = 2;
+/// Quantas vezes o tempo de esfriar esperar, se alguém não para de ler o arquivo.
+const SEM_SOSSEGO: u32 = 6;
+const PASSO_DA_ESPERA: Duration = Duration::from_millis(20);
 
 struct Estado {
     /// Um acesso para a tela e outro para as varreduras.
@@ -54,6 +57,10 @@ struct Estado {
     /// O tamanho mudou com o arquivo aberto: o servidor avisa do que grava.
     confiavel: bool,
     so_ao_reabrir: u32,
+    /// Uma conferência abriu o arquivo só para olhar.
+    olhando: usize,
+    /// Alguém precisa do arquivo fechado, mesmo que ele esteja segurado.
+    esfriando: bool,
 }
 
 pub(crate) struct Soltavel {
@@ -104,6 +111,8 @@ impl Soltavel {
             tamanho,
             confiavel: false,
             so_ao_reabrir: 0,
+            olhando: 0,
+            esfriando: false,
         });
         Ok(Arc::new(Self {
             abrir,
@@ -185,6 +194,9 @@ impl Soltavel {
         let Ok(mut e) = self.estado.try_lock() else {
             return false;
         };
+        if e.esfriando {
+            return false;
+        }
         let em_uso = e.abertos.iter().flatten().any(|f| Arc::strong_count(f) > 1);
         if e.segurado > 0 || em_uso {
             return true;
@@ -223,6 +235,7 @@ impl Soltavel {
         if self.aberto() {
             return None;
         }
+        travar(&self.estado).olhando += 1;
         let r = (self.abrir)().and_then(|(fonte, identidade)| {
             let n = fonte.len()?;
             let mesmo = identidade == self.identidade;
@@ -238,8 +251,52 @@ impl Soltavel {
             ver(Visto { fonte, mesmo })
         });
         // A abertura acima já foi fechada, e o Windows volta a guardar o tamanho.
-        travar(&self.estado).fechado = Some(Instant::now());
+        let mut e = travar(&self.estado);
+        e.olhando -= 1;
+        e.fechado = Some(Instant::now());
+        drop(e);
         Some(r)
+    }
+
+    /// O tamanho muda mesmo com o arquivo aberto.
+    pub fn confiavel(&self) -> bool {
+        travar(&self.estado).confiavel
+    }
+
+    /// Fecha o arquivo e espera o Windows esquecer o tamanho dele. Uma leitura no meio do caminho
+    /// recomeça a espera. Devolve `false` se `continuar` desistir ou se não houver sossego.
+    pub fn esfriar(&self, continuar: impl Fn() -> bool) -> bool {
+        struct Fim<'a>(&'a Soltavel);
+        impl Drop for Fim<'_> {
+            fn drop(&mut self) {
+                travar(&self.0.estado).esfriando = false;
+            }
+        }
+        travar(&self.estado).esfriando = true;
+        let _fim = Fim(self);
+        let inicio = Instant::now();
+        while continuar() && inicio.elapsed() < self.tempos.esfriar * SEM_SOSSEGO {
+            {
+                let mut e = travar(&self.estado);
+                let em_uso = e.abertos.iter().flatten().any(|f| Arc::strong_count(f) > 1);
+                if !em_uso && e.abertos.iter().any(Option::is_some) {
+                    e.abertos = [None, None];
+                    e.fechado = Some(Instant::now());
+                }
+                let frio = |t: Instant| t.elapsed() >= self.tempos.esfriar;
+                if !em_uso && e.olhando == 0 && e.fechado.is_none_or(frio) {
+                    return true;
+                }
+            }
+            std::thread::sleep(PASSO_DA_ESPERA);
+        }
+        false
+    }
+
+    /// Volta a abrir o arquivo, que não pode ter sido trocado.
+    pub fn reabrir(&self) -> io::Result<()> {
+        self.acesso(0)?;
+        self.acesso(1).map(drop)
     }
 
     /// Mantém o arquivo aberto enquanto o resultado existir.

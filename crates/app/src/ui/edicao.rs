@@ -465,9 +465,15 @@ impl Aba {
                 nome,
                 feito,
                 terminando,
+                conferindo,
             }) => {
                 ui.separator();
-                ui.label(format!("Salvando {nome}: {feito}%"));
+                if *conferindo {
+                    ui.label(format!("Conferindo na rede se chegou algo a {nome}…"))
+                        .on_hover_text("Leva uns 15 segundos. O arquivo ainda não mudou.");
+                } else {
+                    ui.label(format!("Salvando {nome}: {feito}%"));
+                }
                 if !terminando && ui.small_button("Cancelar").clicked() {
                     self.leitura.pedir(Pedido::CancelarSalvar);
                 }

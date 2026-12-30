@@ -563,3 +563,26 @@ proptest! {
         prop_assert_eq!(std::fs::read(&c.caminho).unwrap(), ultimo);
     }
 }
+
+/// Com os tempos de verdade: leva uns 15 segundos.
+#[test]
+fn na_rede_salva_depois_de_esperar_o_servidor() {
+    let pasta = tempfile::tempdir().unwrap();
+    let caminho = pasta.path().join("a.log");
+    std::fs::write(&caminho, "um\ndois\n").unwrap();
+    let mut d = Document::open_como(&caminho, true).unwrap();
+    d.permitir_edicao().unwrap();
+    d.escrever(Cursor::em(0), "x", Modo::Unico).unwrap();
+    let inicio = Instant::now();
+    let s = d.salvar(Aceito::default()).unwrap();
+    esperar(|| s.conferindo().then_some(()));
+    // As conferências da tela não atrapalham a espera.
+    let r = esperar(|| {
+        assert!(!d.descansar(false) || !s.conferindo());
+        s.resultado()
+    });
+    assert!(matches!(r, Salvamento::Pronto(_)), "{r:?}");
+    assert!(inicio.elapsed() >= crate::solto::Tempos::default().esfriar);
+    assert_eq!(std::fs::read(&caminho).unwrap(), b"xum\ndois\n");
+    assert_eq!(d.rows(0, 1).unwrap()[0].text, "xum");
+}

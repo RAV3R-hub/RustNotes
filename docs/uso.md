@@ -110,6 +110,7 @@ Se um arquivo da rede ficar lento, `rustnotes.exe --diagnostico` grava os tempos
 
 - As alterações não salvas se perdem se o programa for encerrado à força, se o Windows desligar ou se a energia cair.
 - Não dá para salvar por cima de arquivos somente leitura, criptografados pelo Windows ou com mais de um nome no disco (hard links). **Salvar como** funciona.
+- Na rede, salvar por cima espera uns 15 segundos antes de trocar o arquivo, para ver se ainda chegam linhas. Se chegarem, ou se não der para ter certeza, nada é trocado: use **Salvar como**. Um programa que grava só de vez em quando e nunca fecha o arquivo pode não ser percebido em alguns servidores. Nesse caso, pare o programa antes de salvar.
 - Salvar mantém as permissões, os atributos e a data de criação. O dono do arquivo e os fluxos alternativos do NTFS não são mantidos.
 - Em algumas pastas da rede, a troca é feita em dois passos. Se o programa for encerrado à força entre eles, o original fica inteiro ao lado, com `rustnotes-original` no nome.
 - Depois de salvar, as linhas são numeradas de novo.

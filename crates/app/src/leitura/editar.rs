@@ -121,6 +121,8 @@ pub enum Salvar {
         feito: u32,
         /// Não dá mais para cancelar.
         terminando: bool,
+        /// Na rede: esperando para saber se o original parou de crescer.
+        conferindo: bool,
     },
     Pronto {
         texto: String,
@@ -781,6 +783,7 @@ impl<A: Fn(&Path) -> io::Result<Conteudo>, F: Fn()> Trabalho<A, F> {
                 nome,
                 feito: porcento(s.progresso()),
                 terminando: s.terminando(),
+                conferindo: s.conferindo(),
             };
             let mudou = e.estado.as_deref() != Some(&agora);
             e.estado = Some(Arc::new(agora));

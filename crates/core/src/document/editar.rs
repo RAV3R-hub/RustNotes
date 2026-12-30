@@ -720,6 +720,7 @@ impl Document {
             texto: e.texto().com_base(self.fundo_direto.clone()),
             enc: self.enc,
             original: e.original.clone(),
+            solto: self.solto.clone(),
             livre,
             em,
         };

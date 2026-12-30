@@ -3,6 +3,7 @@ use std::sync::mpsc::channel;
 
 use super::*;
 use crate::edicao::{Cursor, Edicao, Escrito, Modo};
+use crate::solto::Tempos;
 use std::os::windows::fs::OpenOptionsExt;
 
 const TUDO: [Passo; 10] = [
@@ -21,6 +22,7 @@ const TUDO: [Passo; 10] = [
 struct Cena {
     e: Edicao,
     original: Arc<Original>,
+    solto: Option<Arc<Soltavel>>,
     caminho: PathBuf,
     pasta: tempfile::TempDir,
 }
@@ -45,6 +47,7 @@ fn cena(texto: &[u8]) -> Cena {
     Cena {
         e,
         original,
+        solto: None,
         caminho,
         pasta,
     }
@@ -68,6 +71,7 @@ impl Cena {
                 texto: (*self.e.texto).clone(),
                 enc: TextEncoding::Utf8,
                 original: self.original.clone(),
+                solto: self.solto.clone(),
                 livre: Arc::new(move |_: &Path| Ok(livre)),
                 em,
             },
@@ -229,6 +233,7 @@ fn filho_que_encerra_no_meio() {
         texto: (*e.texto).clone(),
         enc: TextEncoding::Utf8,
         original,
+        solto: None,
         livre: Arc::new(|_: &Path| Ok(u64::MAX)),
         em: Box::new(move |p| {
             if format!("{p:?}") == passo {
@@ -514,6 +519,7 @@ fn cancelar_no_meio_nao_deixa_nada() {
             texto: (*c.e.texto).clone(),
             enc: TextEncoding::Utf8,
             original: c.original.clone(),
+            solto: None,
             livre: Arc::new(|_: &Path| Ok(u64::MAX)),
             em: Box::new(move |p| {
                 if p == Passo::NoMeio {
@@ -598,4 +604,123 @@ fn o_que_chega_no_instante_da_troca_tambem_fica() {
         assert_eq!((salvo.acrescentados, salvo.bytes), (12, 25));
         assert_eq!(c.arquivos(), ["exemplo.log"]);
     }
+}
+
+const MS: Duration = Duration::from_millis(1);
+
+/// O arquivo está na rede, em um servidor que não avisa do que ele mesmo grava.
+fn na_rede(texto: &[u8]) -> Cena {
+    let mut c = cena(texto);
+    let caminho = c.caminho.clone();
+    let abrir = move || {
+        let f = FileSource::open(&caminho)?;
+        let identidade = f.identidade().ok();
+        Ok((Arc::new(f) as Arc<dyn ByteSource>, identidade))
+    };
+    let tempos = Tempos {
+        esfriar: 300 * MS,
+        ..Tempos::default()
+    };
+    let solto = Soltavel::novo(Box::new(abrir), 16, tempos).unwrap();
+    let [_, fonte] = solto.acessos();
+    let len = c.original.len;
+    let escrito = Arc::new(Escrito::novo(c.pasta.path().join("escrito")));
+    c.e = Edicao::nova(Editado::novo(fonte.clone(), len, escrito));
+    c.original = Arc::new(Original::novo(c.original.identidade.clone(), fonte, len).unwrap());
+    c.solto = Some(solto);
+    c
+}
+
+/// O que o servidor gravou só aparece aqui depois de o arquivo ficar fechado por um tempo.
+fn escondido(c: &Cena, texto: &'static [u8]) -> std::thread::JoinHandle<bool> {
+    let (solto, caminho) = (c.solto.clone().unwrap(), c.caminho.clone());
+    std::thread::spawn(move || {
+        let (inicio, mut fechado) = (std::time::Instant::now(), None);
+        while inicio.elapsed() < Duration::from_secs(3) {
+            if solto.aberto() {
+                fechado = None;
+            } else if fechado
+                .get_or_insert_with(std::time::Instant::now)
+                .elapsed()
+                > 100 * MS
+            {
+                acrescentar(&caminho, texto);
+                return true;
+            }
+            std::thread::sleep(2 * MS);
+        }
+        false
+    })
+}
+
+#[test]
+fn na_rede_nao_salva_por_cima_de_linhas_que_o_windows_escondia() {
+    let mut c = na_rede(b"um\ndois\n");
+    let _segura = c.solto.as_ref().unwrap().segurar().unwrap();
+    c.trocar(0, 2, "primeira");
+    let servidor = escondido(&c, b"tres\n");
+    let r = c.salvar();
+    assert!(servidor.join().unwrap(), "{r:?}");
+    let (motivo, outro_nome) = motivo(r);
+    assert!(
+        motivo.contains("recebendo linhas") && outro_nome,
+        "{motivo}"
+    );
+    assert_eq!(c.no_arquivo(), b"um\ndois\ntres\n");
+    assert_eq!(c.arquivos(), ["exemplo.log"]);
+    // Agora que a novidade aparece, dá para decidir, e nada se perde.
+    assert_eq!(c.salvar(), Salvamento::Confirmar(Duvida::Cresceu(5)));
+    let aceito = Aceito {
+        cresceu: true,
+        alterado: None,
+    };
+    let salvo = pronto(c.com(Onde::NoOriginal(aceito), sem_falhas()));
+    assert_eq!((salvo.acrescentados, salvo.perdidos), (5, 0));
+    assert_eq!(c.no_arquivo(), b"primeira\ndois\ntres\n");
+}
+
+#[test]
+fn na_rede_salva_um_arquivo_parado_e_da_para_cancelar_a_espera() {
+    let mut c = na_rede(b"um\n");
+    let _segura = c.solto.as_ref().unwrap().segurar().unwrap();
+    c.trocar(0, 2, "novo");
+    let s = Salvando::iniciar(
+        Pedido {
+            texto: (*c.e.texto).clone(),
+            enc: TextEncoding::Utf8,
+            original: c.original.clone(),
+            solto: c.solto.clone(),
+            livre: Arc::new(|_: &Path| Ok(u64::MAX)),
+            em: sem_falhas(),
+        },
+        Onde::NoOriginal(Aceito::default()),
+    );
+    while !s.conferindo() {
+        std::thread::sleep(MS);
+    }
+    s.cancelar();
+    assert_eq!(esperar(&s), Salvamento::Cancelado);
+    assert_eq!(c.no_arquivo(), b"um\n");
+    pronto(c.salvar());
+    assert_eq!(c.no_arquivo(), b"novo\n");
+    assert_eq!(c.arquivos(), ["exemplo.log"]);
+}
+
+#[test]
+fn na_rede_sem_sossego_nao_salva_por_cima() {
+    let mut c = na_rede(b"um\n");
+    c.trocar(0, 2, "novo");
+    let parar = Arc::new(AtomicBool::new(false));
+    let (fonte, fim) = (c.original.fonte.clone(), parar.clone());
+    let le = std::thread::spawn(move || {
+        while !fim.load(Ordering::Relaxed) {
+            fonte.read_at(0, &mut [0; 1]).unwrap();
+            std::thread::sleep(5 * MS);
+        }
+    });
+    let (motivo, outro_nome) = motivo(c.salvar());
+    parar.store(true, Ordering::Relaxed);
+    le.join().unwrap();
+    assert!(motivo.contains("confirmar o tamanho") && outro_nome);
+    assert_eq!(c.no_arquivo(), b"um\n");
 }
