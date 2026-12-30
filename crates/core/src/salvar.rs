@@ -16,7 +16,6 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
-use same_file::Handle;
 use windows_sys::Win32::Foundation::{ERROR_LOCK_VIOLATION, ERROR_SHARING_VIOLATION};
 use windows_sys::Win32::Security::{
     DACL_SECURITY_INFORMATION, GetFileSecurityW, SE_DACL_AUTO_INHERIT_REQ, SE_DACL_AUTO_INHERITED,
@@ -34,7 +33,7 @@ use crate::encoding::{TextEncoding, newline_ends};
 use crate::fio::{self, Fio};
 use crate::gravacao::{Destino, EspacoLivre, FOLGA_NO_DISCO, Gravacao, para_o_windows, renomear};
 use crate::pacote::temporario::nome_sorteado;
-use crate::source::{ByteSource, FileSource};
+use crate::source::{ByteSource, FileSource, Identidade};
 
 /// Quanto do começo e do fim do original é comparado para saber se ele ainda é o mesmo.
 const AMOSTRA: u64 = 4 << 10;
@@ -44,7 +43,7 @@ const BLOCO: usize = 256 << 10;
 /// O que as outras partes do programa sabem de um arquivo quando alguém começa a editar.
 pub(crate) struct Original {
     pub caminho: PathBuf,
-    pub identidade: Arc<(PathBuf, Handle)>,
+    pub identidade: Arc<(PathBuf, Identidade)>,
     /// O arquivo que foi aberto, mesmo que o nome já leve a outro.
     pub fonte: Arc<dyn ByteSource>,
     pub len: u64,
@@ -113,7 +112,7 @@ pub(crate) type Pontos = Box<dyn Fn(Passo) -> io::Result<()> + Send>;
 pub struct Salvo {
     pub caminho: PathBuf,
     /// O arquivo que foi gravado.
-    pub(crate) identidade: Option<Handle>,
+    pub(crate) identidade: Option<Identidade>,
     pub bytes: u64,
     /// O que outro programa acrescentou ao original e foi mantido.
     pub acrescentados: u64,
@@ -237,7 +236,7 @@ fn em_uso(e: &io::Error) -> bool {
 
 impl Original {
     pub fn novo(
-        identidade: Arc<(PathBuf, Handle)>,
+        identidade: Arc<(PathBuf, Identidade)>,
         fonte: Arc<dyn ByteSource>,
         len: u64,
     ) -> io::Result<Self> {
@@ -362,7 +361,7 @@ fn em_outro(p: &Pedido, destino: Destino, comum: &Comum) -> Result<Salvo, Parada
     (p.em)(Passo::Fechado)?;
     continuar(comum)?;
     comum.trocando.store(true, Ordering::Relaxed);
-    let identidade = Handle::from_path(pronta.parcial()).ok();
+    let identidade = Identidade::do_caminho(pronta.parcial()).ok();
     let caminho = pronta.concluir().map_err(|n| parar(n.motivo, true))?;
     Ok(Salvo {
         caminho,
@@ -444,11 +443,11 @@ fn no_original(p: &Pedido, aceito: Aceito, comum: &Comum) -> Result<Salvo, Parad
         return Err(parar("O disco não gravou o texto inteiro.", true));
     }
     copiar_atributos(&como_era, pronta.parcial())?;
-    let identidade = Handle::from_path(pronta.parcial()).ok();
+    let identidade = Identidade::do_caminho(pronta.parcial()).ok();
     (p.em)(Passo::Fechado)?;
     // O Windows não deixa trocar um arquivo travado, nem por nós.
     drop(trava);
-    if !Handle::from_path(&caminho).is_ok_and(|h| h == o.identidade.1) {
+    if !Identidade::do_caminho(&caminho).is_ok_and(|h| h == o.identidade.1) {
         return Err(substituido());
     }
     let sobra = trocar(p, pronta.parcial(), &caminho)?;

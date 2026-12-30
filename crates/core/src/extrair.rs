@@ -19,6 +19,7 @@ use crate::gravacao::{Aberto, Destino, EspacoLivre, Gravacao, NaoConcluiu, Pront
 use crate::pacote::trecho::Trecho;
 use crate::partes::{Adiantada, Exame};
 use crate::procura::{Procura, procurar};
+use crate::solto::Segura;
 use crate::source::ByteSource;
 use crate::tarefas::{Alvo, Caminho, Leitura};
 use crate::varredura::{Datas, TOLERANCIA, sem_pulos};
@@ -43,6 +44,8 @@ pub(crate) struct Pedido {
     pub conferencia: Conferencia,
     /// Impede que alguém grave por cima da origem.
     pub _aberto: Option<Arc<Aberto>>,
+    /// Um arquivo da rede continua aberto até o fim, mesmo que outro tome o nome dele.
+    pub _segura: Option<Segura>,
     /// O pacote está incompleto, e isso já se sabe.
     pub dano: Option<String>,
     pub ao_vivo: bool,

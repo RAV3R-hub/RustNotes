@@ -8,7 +8,9 @@ rustnotes.exe "C:\caminho\do\arquivo.log"
 
 Onde não há OpenGL 2.0, como na Área de Trabalho Remota de um servidor, a janela é desenhada pela CPU, e a barra de baixo mostra "CPU". Para forçar um modo, use `--grafico=cpu` ou `--grafico=opengl`.
 
-**Ao vivo.** O modo ao vivo começa desligado, e o arquivo é mostrado como estava ao abrir. Com ele ligado, rolar para cima pausa o acompanhamento, e só o botão **Ao vivo** retoma.
+**Ao vivo.** O modo ao vivo começa desligado, e o arquivo é mostrado como estava ao abrir. Com ele ligado, rolar para cima pausa o acompanhamento, e só o botão **Ao vivo** retoma. Com ele desligado, **Há conteúdo novo** aparece ao lado do botão quando o arquivo cresce: um clique mostra o que chegou sem sair do lugar, e o `F5` também.
+
+**Logs na rede.** O Windows guarda o tamanho de um arquivo da rede enquanto algum programa do seu computador o mantém aberto, e por uns 10 segundos depois. Se o servidor não avisa do que ele mesmo grava, o log parece parado, até no Explorador. Por isso o RustNotes fecha o arquivo depois de 3 segundos sem ler e o abre de novo quando precisa. Nesses servidores, uma linha nova pode levar uns 25 segundos para aparecer, mesmo ao vivo. Logo depois de um `F5`, **Conferindo se há mais…** indica que o resto ainda pode chegar sozinho.
 
 Todas as funções estão no menu, no alto da janela.
 
@@ -96,6 +98,7 @@ Se um arquivo da rede ficar lento, `rustnotes.exe --diagnostico` grava os tempos
 - O "hoje" dos favoritos é o do computador em que o programa roda. Um log aberto não troca sozinho para o do dia seguinte.
 - Nos favoritos, só a data muda no nome. Logs que também trocam por hora ou por número no mesmo dia ainda não são reconhecidos.
 - Um log reescrito só depois dos primeiros 4 KB, sem diminuir, não é percebido.
+- Se um log da rede for trocado por outro enquanto está aberto, como em uma rotação, só o que já estava na tela continua visível. Para o resto, recarregue ou abra o arquivo antigo pelo nome novo.
 - Em arquivos da rede, as linhas só são numeradas pelo botão **Numerar linhas**, porque isso lê o arquivo inteiro. Buscar e filtrar também leem tudo, a não ser com um período.
 - Pela rede, **Extrair…** diz antes quanto vai ler.
 - O período reconhece datas ISO (`2026-01-02T10:14:03.250-0300`) e do OpenEdge antigo (`[26/01/02@10:14:03.250-0300]`), no começo da linha.

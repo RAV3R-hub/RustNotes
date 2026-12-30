@@ -126,7 +126,8 @@ fn digita_com_o_teclado_inteiro() {
         c.r.tecla(Key::Z, CTRL);
     }
     c.ate_ficar(&["um", "dois", "tres", ""]);
-    assert!(!c.r.aba().modificado());
+    // O texto fica certo antes de a leitura responder aos últimos Ctrl+Z, que não fazem nada.
+    c.r.ate("sem alterações", |r| !r.aba().modificado());
     for _ in 0..12 {
         c.r.tecla(Key::Y, CTRL);
     }

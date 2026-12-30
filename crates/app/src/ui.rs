@@ -454,6 +454,19 @@ impl Aba {
         if botao.clicked() {
             self.alternar_ao_vivo();
         }
+        if v.ha_novo {
+            let novo = ui
+                .button("Há conteúdo novo")
+                .on_hover_text("Mostrar o que chegou ao arquivo, sem sair do lugar");
+            if novo.clicked() {
+                self.leitura.pedir(Pedido::MostrarNovo);
+            }
+        } else if v.confirmando {
+            ui.weak("Conferindo se há mais…").on_hover_text(
+                "O Windows guarda por alguns segundos o tamanho de um arquivo da rede. Se houver \
+                 mais, aparece sozinho.",
+            );
+        }
         self.linhas_novas = v.linhas_novas.unwrap_or(self.linhas_novas);
         let aviso = match self.linhas_novas {
             0 if v.linhas_novas.is_none() => "Linhas novas".into(),

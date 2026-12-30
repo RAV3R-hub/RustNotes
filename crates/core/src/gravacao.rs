@@ -20,6 +20,7 @@ use windows_sys::Win32::Storage::FileSystem::{
 
 use crate::contagem::travar;
 use crate::pacote::temporario::nome_sorteado;
+use crate::source::Identidade;
 
 /// Espaço que continua livre no disco.
 pub(crate) const FOLGA_NO_DISCO: u64 = 1 << 30;
@@ -34,13 +35,13 @@ const NOME_NO_PARCIAL: usize = 180;
 pub(crate) struct Aberto {
     pub caminho: PathBuf,
     /// `None` se não deu para saber qual é o arquivo.
-    pub arquivo: Option<Arc<(PathBuf, Handle)>>,
+    pub arquivo: Option<Arc<(PathBuf, Identidade)>>,
 }
 
 static ABERTOS: Mutex<Vec<Weak<Aberto>>> = Mutex::new(Vec::new());
 
 /// Protege o arquivo enquanto o resultado existir.
-pub(crate) fn proteger(caminho: &Path, arquivo: Option<Arc<(PathBuf, Handle)>>) -> Arc<Aberto> {
+pub(crate) fn proteger(caminho: &Path, arquivo: Option<Arc<(PathBuf, Identidade)>>) -> Arc<Aberto> {
     let aberto = Arc::new(Aberto {
         caminho: std::path::absolute(caminho).unwrap_or_else(|_| caminho.to_owned()),
         arquivo,
@@ -66,9 +67,14 @@ fn recusar_aberto(
 ) -> Result<(), String> {
     let minusculas = |p: &Path| p.to_string_lossy().to_lowercase();
     let nome = minusculas(caminho);
+    let existente = match existente.map(|h| Identidade::de(h.as_file())) {
+        Some(Err(e)) => return Err(format!("Não dá para substituir este arquivo: {e}")),
+        Some(Ok(i)) => Some(i),
+        None => None,
+    };
     for a in abertos {
         let mesmo = match (existente, &a.arquivo) {
-            (Some(e), Some(arquivo)) => arquivo.1 == *e,
+            (Some(e), Some(arquivo)) => arquivo.1 == e,
             (Some(_), None) => {
                 return Err(
                     "Não dá para saber se este arquivo está aberto. Escolha um nome novo.".into(),

@@ -10,8 +10,6 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError, RwLock, RwLockReadGuard};
 use std::time::{Duration, Instant};
 
-use same_file::Handle;
-
 mod editar;
 
 pub use editar::{Direcao, EstadoDaEdicao, Passo};
@@ -33,7 +31,8 @@ use crate::pacote::fluxo::incompleto;
 use crate::pacote::recorte::Recorte;
 use crate::pacote::trecho::{Descompactacao, Trecho};
 use crate::procura::data_a_partir;
-use crate::source::{ByteSource, FileSource, MemSource, em_rede};
+use crate::solto::{self, Segura, Soltavel, ler_comeco};
+use crate::source::{ByteSource, FileSource, Identidade, MemSource, em_rede};
 use crate::tarefas::{Alvo, Andamento, Caminho, Leitura, Salto, Sentido, Tarefas};
 use crate::varredura::{Varredura, sem_quebra};
 use crate::vez::{DaTela, DeFundo, Vez};
@@ -53,8 +52,9 @@ const TRECHO: u64 = 128 << 10;
 const AMOSTRA: usize = 64 << 10;
 /// Começo do arquivo, guardado para perceber se ele foi reescrito.
 const COMECO: u64 = 4 << 10;
-/// Na rede, o fim do arquivo só é lido de novo antes disto se a conferência perceber uma mudança.
-const VALIDADE_NA_REDE: Duration = Duration::from_secs(30);
+/// Na rede, o fim do arquivo só é lido de novo antes disto se a conferência perceber uma mudança:
+/// ler por conta própria manteria o arquivo aberto.
+const VALIDADE_NA_REDE: Duration = Duration::from_secs(600);
 /// Quanto as varreduras esperam depois que a pessoa rola um arquivo da rede.
 const PAUSA_NA_REDE: Duration = Duration::from_millis(1500);
 /// Quanto esperar pelo começo de um arquivo que está no meio de um pacote.
@@ -101,8 +101,9 @@ pub enum Mudanca {
 
 /// Conferência do arquivo no disco, que pode rodar em outra thread.
 pub struct Conferencia {
-    arquivo: Option<Arc<(PathBuf, Handle)>>,
+    arquivo: Option<Arc<(PathBuf, Identidade)>>,
     fonte: Arc<dyn ByteSource>,
+    solto: Option<Arc<Soltavel>>,
     len: u64,
     comeco: Vec<u8>,
     /// Tamanho que dispensa reler o começo.
@@ -121,6 +122,7 @@ impl Conferencia {
     pub(crate) fn do_aberto(self) -> Self {
         Self {
             arquivo: None,
+            solto: None,
             dispensa: None,
             ..self
         }
@@ -134,21 +136,37 @@ impl Conferencia {
     }
 
     fn conferir(&self) -> io::Result<Conferido> {
+        let olhar = |v: solto::Visto| {
+            if v.mesmo {
+                self.comparar(&*v.fonte, None)
+            } else {
+                Ok(Conferido {
+                    mudanca: Mudanca::Substituido,
+                    tamanho: None,
+                })
+            }
+        };
+        if let Some(r) = self.solto.as_ref().and_then(|s| s.olhar(olhar)) {
+            return r;
+        }
         // Durante uma troca, o caminho pode não existir por um instante.
         if let Some((caminho, identidade)) = self.arquivo.as_deref()
-            && Handle::from_path(caminho).is_ok_and(|h| h != *identidade)
+            && Identidade::do_caminho(caminho).is_ok_and(|i| i != *identidade)
         {
             return Ok(Conferido {
                 mudanca: Mudanca::Substituido,
                 tamanho: None,
             });
         }
-        let atual = self.fonte.len()?;
+        self.comparar(&*self.fonte, self.dispensa)
+    }
+
+    /// `fonte` leva ao mesmo arquivo.
+    fn comparar(&self, fonte: &dyn ByteSource, dispensa: Option<u64>) -> io::Result<Conferido> {
+        let atual = fonte.len()?;
         let mudanca = if atual < self.len {
             Mudanca::Encolheu
-        } else if self.dispensa != Some(atual)
-            && ler_comeco(&*self.fonte, self.comeco.len())? != self.comeco
-        {
+        } else if dispensa != Some(atual) && ler_comeco(fonte, self.comeco.len())? != self.comeco {
             Mudanca::Reescrito
         } else if atual > self.len {
             Mudanca::Cresceu {
@@ -165,27 +183,15 @@ impl Conferencia {
     }
 }
 
-/// Lê direto do disco, sem passar pelo cache.
-fn ler_comeco(fonte: &dyn ByteSource, n: usize) -> io::Result<Vec<u8>> {
-    let mut buf = vec![0; n];
-    let mut lidos = 0;
-    while lidos < n {
-        match fonte.read_at(lidos as u64, &mut buf[lidos..])? {
-            0 => break,
-            k => lidos += k,
-        }
-    }
-    buf.truncate(lidos);
-    Ok(buf)
-}
-
 /// Acessos ao mesmo arquivo do disco. No Windows, as leituras de um mesmo acesso esperam umas
 /// pelas outras.
 pub(crate) struct Acessos {
     pub tela: Arc<dyn ByteSource>,
     pub fundo: Arc<dyn ByteSource>,
-    arquivo: Option<Arc<(PathBuf, Handle)>>,
+    arquivo: Option<Arc<(PathBuf, Identidade)>>,
     aberto: Arc<Aberto>,
+    /// Só na rede.
+    solto: Option<Arc<Soltavel>>,
     pub rede: bool,
     inicio: Instant,
     /// Os primeiros bytes, que dizem se é um pacote.
@@ -203,7 +209,26 @@ fn abrir_fonte(caminho: &Path, rede: bool) -> io::Result<FileSource> {
 impl Acessos {
     pub fn abrir(caminho: &Path, rede: bool) -> io::Result<Self> {
         let inicio = Instant::now();
-        let fonte = abrir_fonte(caminho, rede)?;
+        if rede {
+            let solto = Soltavel::do_caminho(caminho, COMECO as usize)?;
+            let arquivo = solto
+                .identidade()
+                .map(|i| Arc::new((caminho.to_owned(), i)));
+            let [tela, fundo] = solto.acessos();
+            diagnostico::valor("arquivo_de_rede", 1);
+            diagnostico::valor("acessos", 2);
+            return Ok(Self {
+                comeco: solto.comeco().to_vec(),
+                tela,
+                fundo,
+                aberto: gravacao::proteger(caminho, arquivo.clone()),
+                arquivo,
+                solto: Some(solto),
+                rede,
+                inicio,
+            });
+        }
+        let fonte = FileSource::open(caminho)?;
         // Sem identidade, em algum disco de rede, só a troca do arquivo deixa de ser percebida.
         let identidade = fonte.identidade().ok();
         let arquivo = identidade.map(|h| Arc::new((caminho.to_owned(), h)));
@@ -213,11 +238,12 @@ impl Acessos {
             fundo: Arc::new(MemSource(Vec::new())),
             aberto: gravacao::proteger(caminho, arquivo.clone()),
             arquivo,
+            solto: None,
             rede,
             inicio,
         };
         acessos.fundo = acessos.mais_um();
-        diagnostico::valor("arquivo_de_rede", u64::from(rede));
+        diagnostico::valor("arquivo_de_rede", 0);
         let separados = !Arc::ptr_eq(&acessos.tela, &acessos.fundo);
         diagnostico::valor("acessos", 1 + u64::from(separados));
         Ok(acessos)
@@ -283,9 +309,11 @@ pub struct Document {
     fundo_direto: Arc<dyn ByteSource>,
     vez: Arc<Vez>,
     rede: bool,
-    arquivo: Option<Arc<(PathBuf, Handle)>>,
+    arquivo: Option<Arc<(PathBuf, Identidade)>>,
     /// Ninguém grava por cima do arquivo enquanto ele estiver aberto.
     aberto: Option<Arc<Aberto>>,
+    /// Só em um arquivo comum da rede: um pacote não cresce.
+    solto: Option<Arc<Soltavel>>,
     cache: Arc<BlockCache>,
     enc: TextEncoding,
     /// Escolhida por alguém; não muda com o que chegar depois.
@@ -325,6 +353,7 @@ impl Document {
         })?;
         doc.arquivo = a.arquivo;
         doc.aberto = Some(a.aberto);
+        doc.solto = a.solto;
         diagnostico::anotar("abrir", doc.len, Duration::ZERO, a.inicio.elapsed());
         Ok(doc)
     }
@@ -415,6 +444,46 @@ impl Document {
         Self::de_fontes(source, fundo, enc, true)
     }
 
+    /// Um arquivo da rede que `abrir` abre quantas vezes for preciso.
+    pub fn da_rede_por(
+        abrir: impl Fn() -> io::Result<solto::Abertura> + Send + Sync + 'static,
+        tempos: solto::Tempos,
+    ) -> io::Result<Self> {
+        let solto = Soltavel::novo(Box::new(abrir), COMECO as usize, tempos)?;
+        let [tela, fundo] = solto.acessos();
+        let mut doc = Self::da_rede(tela, fundo, None)?;
+        doc.solto = Some(solto);
+        Ok(doc)
+    }
+
+    /// Fecha um arquivo da rede que ninguém está lendo. Devolve `true` se uma conferência agora
+    /// diria como ele está no servidor.
+    pub fn descansar(&self, acompanhando: bool) -> bool {
+        self.solto
+            .as_ref()
+            .is_none_or(|s| s.descansar(acompanhando))
+    }
+
+    /// O arquivo é fechado quando ninguém o lê.
+    pub fn descansa(&self) -> bool {
+        self.solto.is_some()
+    }
+
+    /// Um arquivo da rede está aberto neste instante.
+    pub fn aberto(&self) -> bool {
+        self.solto.as_ref().is_some_and(|s| s.aberto())
+    }
+
+    /// Recarregar agora ainda pode mostrar o tamanho que o Windows guardou.
+    pub fn quente(&self) -> bool {
+        self.solto.as_ref().is_some_and(|s| s.quente())
+    }
+
+    /// Mantém o arquivo aberto enquanto o resultado existir.
+    fn segurar(&self) -> io::Result<Option<Segura>> {
+        self.solto.as_ref().map(Soltavel::segurar).transpose()
+    }
+
     fn de_fontes(
         source: Arc<dyn ByteSource>,
         fundo: Arc<dyn ByteSource>,
@@ -495,6 +564,7 @@ impl Document {
             rede,
             arquivo: None,
             aberto: None,
+            solto: None,
             cache: Arc::new(cache),
             enc,
             enc_fixa,
@@ -588,6 +658,7 @@ impl Document {
             return Conferencia {
                 arquivo: self.arquivo.clone(),
                 fonte: p.arquivo.clone(),
+                solto: None,
                 len: p.len,
                 comeco: self.comeco.clone(),
                 dispensa: p.rede.then_some(p.len),
@@ -596,6 +667,7 @@ impl Document {
         Conferencia {
             arquivo: self.arquivo.clone(),
             fonte: self.fundo_direto.clone(),
+            solto: self.solto.clone(),
             len: self.len_no_disco(),
             comeco: self.comeco.clone(),
             // Pela rede, com o arquivo parado, basta consultar o tamanho.
@@ -1390,6 +1462,9 @@ impl Document {
         let Some((alvo, contagem)) = self.ativas().retrato() else {
             return Err("Não há nenhum filtro em uso.".into());
         };
+        let segura = self
+            .segurar()
+            .map_err(|e| format!("Não foi possível ler o arquivo: {e}"))?;
         self.vez.liberar();
         let inicio = self.inicio();
         let texto = self.a_passagem().cloned();
@@ -1405,6 +1480,7 @@ impl Document {
                 contagem,
                 conferencia: self.conferencia().do_aberto(),
                 _aberto: self.aberto.clone(),
+                _segura: segura,
                 dano: self.dano(),
                 ao_vivo,
             },

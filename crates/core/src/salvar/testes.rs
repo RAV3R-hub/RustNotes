@@ -172,7 +172,7 @@ fn salva_o_que_mudou_e_so_isso() {
     let salvo = pronto(c.salvar());
     assert_eq!(c.no_arquivo(), b"primeira\r\n\xFFdois\ntres");
     assert_eq!(salvo.caminho, c.caminho);
-    assert_eq!(salvo.identidade, Handle::from_path(&c.caminho).ok());
+    assert_eq!(salvo.identidade, Identidade::do_caminho(&c.caminho).ok());
     assert_eq!((salvo.acrescentados, &salvo.sobra), (0, &None));
     assert_eq!(c.arquivos(), ["exemplo.log"]);
 }

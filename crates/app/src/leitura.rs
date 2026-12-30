@@ -46,6 +46,8 @@ const INTERVALO_AO_VIVO: Duration = Duration::from_millis(250);
 const INTERVALO_PARADO: Duration = Duration::from_secs(1);
 const INTERVALO_AO_VIVO_NA_REDE: Duration = Duration::from_secs(1);
 const INTERVALO_NA_REDE: Duration = Duration::from_secs(5);
+/// De quanto em quanto tempo ver se um arquivo da rede já pode ser fechado. Não usa a rede.
+const INTERVALO_DO_DESCANSO: Duration = Duration::from_secs(1);
 /// Uma aba que não aparece só atualiza o resumo.
 const INTERVALO_OCULTA: Duration = Duration::from_millis(500);
 const ESPERA_DAS_NOVAS: Duration = Duration::from_millis(30);
@@ -59,6 +61,8 @@ const OUTRO_TEXTO: &str =
 pub enum Pedido {
     Abrir(PathBuf),
     Recarregar,
+    /// Mostra o que chegou, com o modo ao vivo desligado.
+    MostrarNovo,
     Navegar(Nav),
     Visiveis(usize),
     /// Numeração a partir de 1, como na tela.
@@ -180,6 +184,10 @@ pub struct Vista {
     pub erro_do_indice: Option<String>,
     /// O arquivo no disco não é mais o que está aberto.
     pub mudou: bool,
+    /// Chegou texto que a tela não mostra, porque o modo ao vivo está desligado.
+    pub ha_novo: bool,
+    /// Depois de recarregar, falta saber se o servidor tem mais.
+    pub confirmando: bool,
     pub filtro: Option<Andamento>,
     /// Os filtros em uso, que podem não ser os que estão sendo digitados.
     pub filtros: Vec<EmUso>,
@@ -441,6 +449,10 @@ struct Aberto {
     codificacao: Option<TextEncoding>,
     /// O arquivo do disco foi trocado, reescrito ou encolheu.
     trocado: bool,
+    /// Tamanho do arquivo no disco, se ele cresceu e ninguém pediu para ver.
+    novo: Option<u64>,
+    /// Alguém recarregou quando o Windows ainda podia informar o tamanho antigo.
+    confirmando: bool,
     /// As posições da tela podem levar a outro texto.
     outro_texto: bool,
     /// Quantas vezes o mesmo caminho foi aberto de novo.
@@ -492,6 +504,8 @@ impl Aberto {
             viewer: Viewer::novo(visiveis),
             codificacao: None,
             trocado: false,
+            novo: None,
+            confirmando: false,
             outro_texto: false,
             reaberturas: 0,
             copiando: None,
@@ -589,6 +603,10 @@ impl Aberto {
             }));
         }
         let intervalo = self.intervalo_de_conferencia();
+        let acompanhando = self.ao_vivo != AoVivo::Desligado && !self.confirmando;
+        if !self.doc.descansar(acompanhando) {
+            return None;
+        }
         if self.conferido.is_some_and(|t| t.elapsed() < intervalo) {
             return None;
         }
@@ -603,6 +621,22 @@ impl Aberto {
         });
         self.conferindo = Some(recebe);
         None
+    }
+
+    /// Passa a mostrar o que foi acrescentado ao arquivo.
+    fn crescer_ate(&mut self, tamanho: u64) -> io::Result<()> {
+        self.novo = None;
+        let topo = self.viewer.offset(&self.doc)?;
+        let em_dia = !self.trabalhando();
+        if self.doc.acompanhar_ate(tamanho)? {
+            self.refazer_termos(topo)?;
+        }
+        // Poucas linhas são examinadas em instantes: melhor mostrá-las já contadas.
+        let inicio = Instant::now();
+        while em_dia && self.trabalhando() && inicio.elapsed() < ESPERA_DAS_NOVAS {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        Ok(())
     }
 
     fn navegar(&mut self, navs: Vec<Nav>) -> io::Result<()> {
@@ -876,6 +910,8 @@ impl Aberto {
             origem_na_rede: self.doc.origem_na_rede(),
             erro_do_indice: self.doc.index_error(),
             mudou: self.mudou,
+            ha_novo: self.novo.is_some(),
+            confirmando: self.confirmando,
             filtro,
             filtros: self.filtros(),
             tem_datas: self.doc.reconhecido().data.or(self.formato).is_some(),
@@ -960,6 +996,7 @@ impl<A: Fn(&Path) -> io::Result<Conteudo>, F: Fn()> Trabalho<A, F> {
                 INTERVALO_PROCURANDO
             }
             _ if self.trabalhava => INTERVALO_TRABALHANDO,
+            Some(a) if a.doc.descansa() => a.intervalo_de_conferencia().min(INTERVALO_DO_DESCANSO),
             Some(a) => a.intervalo_de_conferencia(),
             None => INTERVALO_PARADO,
         }
@@ -1278,19 +1315,18 @@ impl<A: Fn(&Path) -> io::Result<Conteudo>, F: Fn()> Trabalho<A, F> {
             }
             return Ok(mudou);
         }
-        let Some(tamanho) = cresceu.filter(|_| a.ao_vivo != AoVivo::Desligado) else {
-            return Ok(mudou);
+        // A conferência só vale como confirmação com o arquivo já esquecido pelo Windows.
+        let confirmou = !falhou && a.confirmando && !a.doc.aberto();
+        if confirmou {
+            a.confirmando = false;
+        }
+        let Some(tamanho) = cresceu else {
+            return Ok(mudou | confirmou);
         };
-        let topo = a.viewer.offset(&a.doc)?;
-        let em_dia = !a.trabalhando();
-        if a.doc.acompanhar_ate(tamanho)? {
-            a.refazer_termos(topo)?;
+        if a.ao_vivo == AoVivo::Desligado && !confirmou {
+            return Ok(a.novo.replace(tamanho).is_none() | mudou);
         }
-        // Poucas linhas são examinadas em instantes: melhor mostrá-las já contadas.
-        let inicio = Instant::now();
-        while em_dia && a.trabalhando() && inicio.elapsed() < ESPERA_DAS_NOVAS {
-            std::thread::sleep(Duration::from_millis(1));
-        }
+        a.crescer_ate(tamanho)?;
         Ok(true)
     }
 
@@ -1302,6 +1338,7 @@ impl<A: Fn(&Path) -> io::Result<Conteudo>, F: Fn()> Trabalho<A, F> {
         // O arquivo antigo pode não ser mais legível.
         let topo = a.viewer.offset(&a.doc).unwrap_or(0);
         let numerava = a.doc.indexando();
+        let quente = a.doc.quente();
         let mudaram = || io::Error::other("os arquivos do pacote mudaram; abra-o de novo");
         (a.doc, a.pacote) = match (self.abrir)(&a.caminho)? {
             Conteudo::Texto(d) => (*d, None),
@@ -1355,6 +1392,8 @@ impl<A: Fn(&Path) -> io::Result<Conteudo>, F: Fn()> Trabalho<A, F> {
             a.doc.set_encoding(enc);
         }
         a.trocado = false;
+        a.novo = None;
+        a.confirmando = quente;
         a.outro_texto = false;
         a.reaberturas += 1;
         a.mudou = false;
@@ -1540,6 +1579,11 @@ impl<A: Fn(&Path) -> io::Result<Conteudo>, F: Fn()> Trabalho<A, F> {
                 a.atual = None;
                 a.refazer_termos(topo)?;
             }
+            Pedido::MostrarNovo => {
+                if let Some(tamanho) = a.novo.filter(|_| !a.editando()) {
+                    a.crescer_ate(tamanho)?;
+                }
+            }
             Pedido::PararIndexacao => a.doc.cancel_indexing(),
             Pedido::CancelarIda => a.indo_ao_fim = false,
             Pedido::CancelarCopia => a.doc.cancelar_copia(),
@@ -1638,6 +1682,9 @@ impl<A: Fn(&Path) -> io::Result<Conteudo>, F: Fn()> Trabalho<A, F> {
             Pedido::AoVivo(true) => {
                 a.ao_vivo = AoVivo::Ligado;
                 a.conferido = None; // busca já o que chegou
+                if let Some(tamanho) = a.novo {
+                    a.crescer_ate(tamanho)?;
+                }
             }
             Pedido::AoVivo(false) => a.ao_vivo = AoVivo::Desligado,
             Pedido::IrParaLinha(n) => {
@@ -1901,6 +1948,7 @@ pub fn milhar(n: u64) -> String {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use rustnotes_core::solto::{RedeSimulada, Tempos};
     use rustnotes_core::source::ByteSource;
     use std::io::Write;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -1984,6 +2032,112 @@ pub(crate) mod tests {
             self.1.fetch_add(1, Ordering::Relaxed);
             self.0.read_at(offset, buf)
         }
+    }
+
+    /// O Windows guarda o tamanho por `GUARDA` depois de fechar; o programa espera um pouco mais.
+    const GUARDA: Duration = Duration::from_millis(400);
+
+    fn na_rede(s: &RedeSimulada) -> Leitura {
+        na_rede_com(s, Duration::from_millis(300))
+    }
+
+    fn na_rede_com(s: &RedeSimulada, paciencia: Duration) -> Leitura {
+        let s = s.clone();
+        let tempos = Tempos {
+            ocio: Duration::from_millis(200),
+            esfriar: Duration::from_millis(600),
+            paciencia,
+            confianca: Duration::from_secs(60),
+        };
+        let abrir = move |_: &Path| {
+            let s = s.clone();
+            Document::da_rede_por(move || Ok(s.abrir()), tempos)
+        };
+        let l = Leitura::iniciar_com(abrir, || {});
+        l.pedir(Pedido::Abrir("x".into()));
+        com_vista(&l, |v| !v.linhas.is_empty());
+        l
+    }
+
+    fn acaba_em(v: &Vista, texto: &str) -> bool {
+        v.linhas.last().is_some_and(|l| l.text == texto)
+    }
+
+    #[test]
+    fn arquivo_da_rede_e_solto_e_avisa_do_que_chegou() {
+        let s = RedeSimulada::nova("linha 0\n", GUARDA, false);
+        let l = na_rede(&s);
+        let t = Instant::now();
+        while s.abertos() > 0 {
+            assert!(t.elapsed() < Duration::from_secs(5), "continua aberto");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        s.acrescentar("linha 1\n");
+        let v = com_vista(&l, |v| v.ha_novo);
+        assert!(acaba_em(&v, "linha 0") && !v.mudou);
+        l.pedir(Pedido::MostrarNovo);
+        let v = com_vista(&l, |v| acaba_em(v, "linha 1"));
+        assert!(!v.ha_novo && v.ao_vivo == AoVivo::Desligado);
+    }
+
+    #[test]
+    fn f5_na_rede_traz_o_que_chegou_mesmo_logo_depois_de_abrir() {
+        let s = RedeSimulada::nova("linha 0\n", GUARDA, false);
+        let l = na_rede(&s);
+        s.acrescentar("linha 1\n");
+        l.pedir(Pedido::Recarregar);
+        com_vista(&l, |v| v.confirmando);
+        let v = com_vista(&l, |v| acaba_em(v, "linha 1"));
+        assert!(!v.confirmando && !v.ha_novo && v.ao_vivo == AoVivo::Desligado);
+    }
+
+    #[test]
+    fn ao_vivo_na_rede_ve_o_que_o_windows_escondia() {
+        let s = RedeSimulada::nova("linha 0\n", GUARDA, false);
+        let l = na_rede(&s);
+        l.pedir(Pedido::AoVivo(true));
+        for i in 1..3 {
+            let texto = format!("linha {i}");
+            s.acrescentar(&format!("{texto}\n"));
+            com_vista(&l, |v| acaba_em(v, &texto));
+        }
+    }
+
+    #[test]
+    fn ao_vivo_nao_solta_se_o_servidor_avisa() {
+        let s = RedeSimulada::nova("linha 0\n", GUARDA, true);
+        // Mais que o intervalo entre as conferências, como fora dos testes.
+        let l = na_rede_com(&s, Duration::from_secs(2));
+        l.pedir(Pedido::AoVivo(true));
+        for i in 1..6 {
+            let texto = format!("linha {i}");
+            s.acrescentar(&format!("{texto}\n"));
+            com_vista(&l, |v| acaba_em(v, &texto));
+        }
+        let antes = s.aberturas();
+        std::thread::sleep(Duration::from_secs(3));
+        assert_eq!(s.aberturas(), antes);
+        assert!(s.abertos() > 0);
+    }
+
+    #[test]
+    fn arquivo_solto_que_foi_trocado_nao_mistura_textos() {
+        let texto = "velha linha de teste\n".repeat(100_000);
+        let s = RedeSimulada::nova(&texto, GUARDA, false);
+        let l = na_rede(&s);
+        let t = Instant::now();
+        while s.abertos() > 0 {
+            assert!(t.elapsed() < Duration::from_secs(5), "continua aberto");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        s.trocar(&"outra linha de teste\n".repeat(100_000));
+        l.pedir(Pedido::Navegar(Nav::Fraction(0.5)));
+        let t = esperar(&l, |t| t.erro.is_some());
+        assert!(t.erro.unwrap().contains("Recarregue"));
+        let v = com_vista(&l, |v| v.mudou);
+        assert!(v.linhas.iter().all(|l| l.text.starts_with("velha")));
+        l.pedir(Pedido::Recarregar);
+        com_vista(&l, |v| !v.mudou && v.linhas[0].text.starts_with("outra"));
     }
 
     #[test]

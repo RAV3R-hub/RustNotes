@@ -7,8 +7,10 @@ use std::path::{Component, Path, Prefix};
 use std::time::SystemTime;
 
 use same_file::Handle;
+use std::os::windows::io::AsRawHandle;
 use windows_sys::Win32::Storage::FileSystem::{
-    FILE_FLAG_RANDOM_ACCESS, FILE_SHARE_READ, GetDriveTypeW,
+    BY_HANDLE_FILE_INFORMATION, FILE_FLAG_RANDOM_ACCESS, FILE_SHARE_READ, GetDriveTypeW,
+    GetFileInformationByHandle,
 };
 
 /// `FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE`
@@ -24,6 +26,36 @@ pub trait ByteSource: Send + Sync {
     /// Quando o conteúdo mudou pela última vez, se der para saber.
     fn modificado(&self) -> Option<SystemTime> {
         None
+    }
+}
+
+/// Qual é o arquivo, em qualquer caminho e sem mantê-lo aberto.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Identidade {
+    volume: u32,
+    numero: u64,
+}
+
+impl Identidade {
+    pub(crate) fn de(arquivo: &File) -> io::Result<Self> {
+        let mut i = BY_HANDLE_FILE_INFORMATION::default();
+        // SAFETY: o arquivo está aberto, e `i` continua viva durante a chamada.
+        if unsafe { GetFileInformationByHandle(arquivo.as_raw_handle(), &mut i) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(Self {
+            volume: i.dwVolumeSerialNumber,
+            numero: u64::from(i.nFileIndexHigh) << 32 | u64::from(i.nFileIndexLow),
+        })
+    }
+
+    pub(crate) fn do_caminho(caminho: &Path) -> io::Result<Self> {
+        Self::de(Handle::from_path(caminho)?.as_file())
+    }
+
+    /// Para testes.
+    pub(crate) fn inventada(numero: u64) -> Self {
+        Self { volume: 0, numero }
     }
 }
 
@@ -63,8 +95,8 @@ impl FileSource {
     }
 
     /// Permite saber se um caminho ainda leva a este mesmo arquivo.
-    pub(crate) fn identidade(&self) -> io::Result<Handle> {
-        Handle::from_file(self.0.try_clone()?)
+    pub(crate) fn identidade(&self) -> io::Result<Identidade> {
+        Identidade::de(&self.0)
     }
 }
 

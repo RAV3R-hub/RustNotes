@@ -24,6 +24,7 @@ pub mod periodo;
 pub mod preferencias;
 pub(crate) mod procura;
 pub mod salvar;
+pub mod solto;
 pub mod source;
 pub mod tarefas;
 mod turno;

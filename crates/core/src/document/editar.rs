@@ -18,6 +18,7 @@ const LINHA_INTEIRA: u64 = 64 << 20;
 pub(super) struct EmEdicao {
     edicao: Edicao,
     original: Arc<Original>,
+    _segura: Option<Segura>,
     /// A quebra de linha que o arquivo usa.
     quebra: &'static str,
     /// Muda a cada mudança no texto.
@@ -129,6 +130,8 @@ impl Document {
             return Err("Limpe os filtros para editar.".into());
         }
         let ler = |e: io::Error| format!("Não foi possível ler o arquivo: {e}");
+        // Para salvar, é preciso que o arquivo aberto seja sempre o mesmo.
+        let segura = self.segurar().map_err(ler)?;
         match self.conferir().map_err(ler)? {
             Mudanca::Nenhuma | Mudanca::Cresceu { .. } => {}
             _ => return Err("O arquivo mudou no disco. Recarregue antes de editar.".into()),
@@ -142,6 +145,7 @@ impl Document {
         self.edicao = Some(Box::new(EmEdicao {
             edicao: Edicao::nova(Editado::novo(base, self.len, escrito)),
             original: Arc::new(original),
+            _segura: segura,
             quebra,
             revisao: 0,
             buscas: RefCell::default(),

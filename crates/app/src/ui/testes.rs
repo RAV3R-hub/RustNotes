@@ -785,6 +785,27 @@ fn na_rede_o_filtro_espera_enter() {
     r.ate_mostrar("11 linhas filtradas");
 }
 
+#[test]
+fn avisa_que_ha_conteudo_novo_e_mostra_com_um_clique() {
+    let pasta = tempfile::tempdir().unwrap();
+    let p = pasta.path().join("a.log");
+    std::fs::write(&p, "linha 0\n").unwrap();
+    let mut r = Robo::novo(Some(&p));
+    r.ate_mostrar("linha 0");
+    let mut quem_grava = std::fs::OpenOptions::new().append(true).open(&p).unwrap();
+    quem_grava.write_all(b"linha 1\n").unwrap();
+    r.ate_mostrar("Há conteúdo novo");
+    assert!(!r.contem("linha 1"));
+    r.clicar("Há conteúdo novo");
+    r.ate_mostrar("linha 1");
+    assert!(!r.contem("Há conteúdo novo"));
+    quem_grava.write_all(b"linha 2\n").unwrap();
+    r.ate_mostrar("Há conteúdo novo");
+    r.tecla(Key::F5, Modifiers::NONE);
+    r.ate_mostrar("linha 2");
+    assert!(!r.contem("Há conteúdo novo"));
+}
+
 fn linhas_de(n: usize) -> String {
     // O número embaralhado evita que tudo caiba nos primeiros bytes.
     let linha = |i: usize| format!("linha {i} {}\n", i * 104_729 % 99_991);

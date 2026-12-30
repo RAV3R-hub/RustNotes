@@ -191,6 +191,8 @@ impl Aberto {
             return Ok(Err(e));
         }
         self.conferindo = None;
+        self.novo = None;
+        self.confirmando = false;
         self.ao_vivo = AoVivo::Desligado;
         self.visto = self.doc.len();
         self.doc.set_search(self.busca.padrao.clone());
