@@ -1,0 +1,7 @@
+[workspace]
+members = ["crates/*"]
+resolver = "3"
+
+# Sem isto, criar os `.7z` dos testes levaria minutos.
+[profile.dev.package.lzma-rust2]
+opt-level = 3

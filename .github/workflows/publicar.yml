@@ -1,0 +1,61 @@
+name: Publicar
+
+# Uma tag `v1.2.3` cria um rascunho de versão, que alguém revisa e publica no GitHub.
+# Pelo botão "Run workflow", só cria e testa os arquivos.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  arquivos:
+    name: instalador e portátil
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - name: Atualizar o Rust
+        run: |
+          rustup update stable --no-self-update
+          rustup default stable
+      - name: Conferir a versão
+        if: github.ref_type == 'tag'
+        run: |
+          $versao = [regex]::Match((Get-Content crates/app/Cargo.toml -Raw), '(?m)^version = "([^"]+)"').Groups[1].Value
+          if ("v$versao" -ne $env:GITHUB_REF_NAME) { throw "A tag e $env:GITHUB_REF_NAME, mas o programa e $versao" }
+      - name: Testes
+        run: cargo test --workspace --locked -- --test-threads=1
+      - name: Criar os arquivos
+        run: ./instalador/criar.ps1 -Destino publicar
+      - name: Instalar e desinstalar
+        run: ./instalador/testar.ps1 (Get-Item publicar/*-instalador.exe).FullName
+      - uses: actions/upload-artifact@v7
+        with:
+          name: publicar
+          path: publicar/
+          if-no-files-found: error
+
+  rascunho:
+    name: rascunho da versão
+    if: github.ref_type == 'tag'
+    needs: arquivos
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: publicar
+          path: publicar
+      - name: Conferir as somas
+        run: cd publicar && sha256sum -c SHA256SUMS.txt
+      - name: Criar o rascunho
+        env:
+          GH_TOKEN: ${{ github.token }}
+        # Publicar um rascunho feito à mão também cria a tag: aí a versão já existe e não muda.
+        run: |
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then echo "A versão já existe."; exit 0; fi
+          gh release create "$GITHUB_REF_NAME" publicar/* --repo "$GITHUB_REPOSITORY" --draft --verify-tag --title "RustNotes ${GITHUB_REF_NAME#v}" --generate-notes

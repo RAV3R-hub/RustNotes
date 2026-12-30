@@ -1,0 +1,43 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  # Trabalhos paralelos: em um só, tudo isto passava de 24 minutos.
+  testes:
+    name: ${{ matrix.nome }}
+    runs-on: windows-latest
+    timeout-minutes: 30
+    strategy:
+      # Uma falha não esconde as outras.
+      fail-fast: false
+      matrix:
+        include:
+          - nome: formato e clippy
+            comando: |
+              cargo fmt --all --check
+              if ($LASTEXITCODE) { exit $LASTEXITCODE }
+              cargo clippy --workspace --all-targets --locked -- -D warnings
+          # Alguns testes medem tempo: em paralelo, disputam os poucos núcleos daqui e falham.
+          # `--exclude`: um pacote novo entra aqui sozinho.
+          - nome: testes da janela
+            comando: cargo test --workspace --exclude rustnotes-core --locked -- --test-threads=1
+          # Os dois do núcleo usam os mesmos nomes, um para escolher e o outro para pular.
+          - nome: testes do núcleo, pacotes
+            comando: cargo test -p rustnotes-core --locked -- --test-threads=1 pacote partes
+          - nome: testes do núcleo, o resto
+            comando: cargo test -p rustnotes-core --locked -- --test-threads=1 --skip pacote --skip partes
+    steps:
+      - uses: actions/checkout@v7
+      - name: Atualizar o Rust
+        run: |
+          rustup update stable --no-self-update
+          rustup default stable
+          rustup component add rustfmt clippy
+      - name: Conferir
+        run: ${{ matrix.comando }}

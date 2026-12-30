@@ -1,0 +1,15 @@
+# Compilação do Rust
+/target/
+**/*.rs.bk
+*.pdb
+
+# Logs reais e arquivos de teste gerados
+*.log
+*.log.*
+/testdata/generated/
+
+# Temporários e configurações locais
+*.tmp
+.vscode/
+.idea/
+.claude/settings.local.json
